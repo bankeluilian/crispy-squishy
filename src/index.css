@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cream-bg: #FFF9F2;
+  --color-cocoa: #4A332D;
+  --color-cocoa-muted: #8B6D65;
+  --color-caramel-border: #E8D5C4;
+  --color-strawberry: #FF7B8E;
+  --color-mint: #7BD4AE;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  body {
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Nunito", system-ui, sans-serif;
+    background-color: #FFF6ED;
+    color: #4A332D;
+    touch-action: none;
+  }
+}
+
+.studio-card {
+  background: rgba(255, 252, 248, 0.9);
+  backdrop-filter: blur(12px);
+  border: 1.5px solid rgba(212, 184, 162, 0.65);
+  box-shadow: 0 10px 30px -10px rgba(96, 62, 47, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.tactile-pill {
+  transition: transform 0.12s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.12s ease;
+}
+
+.tactile-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.tactile-pill:active:not(:disabled) {
+  transform: translateY(1px) scale(0.97);
+}
