@@ -111,6 +111,72 @@ export function shapeSDF(shape: SquishyShapeKind, x: number, y: number): number 
   }
 }
 
+function ellipsoidDome(
+  px: number,
+  py: number,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  peak = 1.0
+): number {
+  const nx = (px - cx) / rx;
+  const ny = (py - cy) / ry;
+  const r2 = nx * nx + ny * ny;
+  if (r2 >= 1) return 0;
+  return Math.sqrt(1 - r2) * peak;
+}
+
+/**
+ * True continuous 3D dome height profile in [0, 1.1] for realistic normal shading.
+ */
+export function shapeDomeHeight(shape: SquishyShapeKind, x: number, y: number): number {
+  const sdf = shapeSDF(shape, x, y);
+  if (sdf >= 2) return 0;
+
+  switch (shape) {
+    case 'magnum': {
+      const t = Math.min(1, Math.max(0, -sdf / 82));
+      return Math.sqrt(1 - (1 - t) * (1 - t)) * 1.02;
+    }
+    case 'tanghulu': {
+      return Math.max(
+        ellipsoidDome(x, y, 0, -82, 63, 55, 0.98),
+        ellipsoidDome(x, y, 0, 2, 75, 59, 1.06),
+        ellipsoidDome(x, y, 0, 86, 67, 55, 0.98)
+      );
+    }
+    case 'puff': {
+      return ellipsoidDome(x, y, 0, 4, 128, 114, 1.08);
+    }
+    case 'cat-paw': {
+      return Math.max(
+        ellipsoidDome(x, y, 0, 34, 108, 88, 1.05),
+        ellipsoidDome(x, y, -86, -54, 36, 36, 0.8),
+        ellipsoidDome(x, y, -32, -84, 38, 38, 0.84),
+        ellipsoidDome(x, y, 32, -84, 38, 38, 0.84),
+        ellipsoidDome(x, y, 86, -54, 36, 36, 0.8)
+      );
+    }
+    case 'bear': {
+      return Math.max(
+        ellipsoidDome(x, y, 0, -44, 74, 64, 0.96),
+        ellipsoidDome(x, y, 0, 44, 88, 78, 1.04),
+        ellipsoidDome(x, y, -54, -92, 31, 31, 0.72),
+        ellipsoidDome(x, y, 54, -92, 31, 31, 0.72),
+        ellipsoidDome(x, y, -78, 14, 32, 26, 0.68),
+        ellipsoidDome(x, y, 78, 14, 32, 26, 0.68),
+        ellipsoidDome(x, y, -46, 108, 36, 30, 0.7),
+        ellipsoidDome(x, y, 46, 108, 36, 30, 0.7)
+      );
+    }
+    case 'star-orb': {
+      const t = Math.min(1, Math.max(0, -sdf / 104));
+      return Math.sqrt(1 - (1 - t) * (1 - t)) * 1.04;
+    }
+  }
+}
+
 /**
  * Extracts a smooth, evenly-spaced CCW contour polygon by marching radial rays
  * or contour projection from the shape SDF.

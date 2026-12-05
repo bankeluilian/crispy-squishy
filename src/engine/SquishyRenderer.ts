@@ -15,7 +15,7 @@ const LIGHTMAP_RES = 112;
 const LIGHTMAP_MIN = -205;
 const LIGHTMAP_SPAN = 410;
 
-const OOZE_RES = 128;
+const OOZE_RES = 256;
 const OOZE_MIN = -175;
 const OOZE_SPAN = 350;
 
@@ -188,6 +188,14 @@ function shadeHex(hex: string, delta: number): string {
   return `#${[nr, ng, nb].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
+export function computeStageScale(width: number, height: number): number {
+  const isPortraitMobile = width < 560 && height > width * 0.92;
+  if (isPortraitMobile) {
+    return Math.min(width / 425, height / 465) || 1;
+  }
+  return Math.min(width / 640, height / 530) || 1;
+}
+
 export function renderSquishyScene(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -204,8 +212,8 @@ export function renderSquishyScene(
 
   // 1. Cozy studio desk background with subtle overhead radial falloff
   const bgGrad = ctx.createRadialGradient(
-    width * 0.38,
-    height * 0.3,
+    width * (0.38 + (input.tiltX ?? 0) * 0.08),
+    height * (0.3 + (input.tiltY ?? 0) * 0.08),
     40,
     width * 0.5,
     height * 0.5,
@@ -217,16 +225,16 @@ export function renderSquishyScene(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Center & responsive scale so [-300, 300] x [-250, 250] always fits cleanly
-  const scale = Math.min(width / 640, height / 530);
+  // Center & responsive scale (zooms comfortably closer on portrait phones)
+  const scale = computeStageScale(width, height);
   const shakeX = sim.shakeAmount > 0.05 ? Math.sin(timeSec * 65) * sim.shakeAmount : 0;
   const shakeY = sim.shakeAmount > 0.05 ? Math.cos(timeSec * 52) * sim.shakeAmount * 0.7 : 0;
 
   ctx.translate(width * 0.5 + shakeX, height * 0.5 + shakeY);
   ctx.scale(scale, scale);
 
-  // 2. Silicone desk mat
-  drawDeskMat(ctx, sim);
+  // 2. Silicone desk mat (adapts aspect cleanly for portrait phones)
+  drawDeskMat(ctx, sim, width, height);
 
   // 3. Settled crumbs (z = 0) resting on the mat
   const settledCrumbs: FlyingCrumb[] = [];
@@ -287,11 +295,11 @@ export function renderSquishyScene(
   // 7. Inner soft squishy core
   drawInnerCore(ctx, sim, deformedContour, timeSec);
 
-  // 8. Top accessories (tanghulu leaves)
-  drawAccessoryOver(ctx, sim);
+  // 8. Voronoi crispy shell layer (with 3D dome lightmap across intact crust)
+  drawCrispyShell(ctx, sim, deformedContour);
 
-  // 9. Voronoi crispy shell layer
-  drawCrispyShell(ctx, sim);
+  // 9. Top accessories (tanghulu leaves & bear mini tangerine)
+  drawAccessoryOver(ctx, sim);
 
   // 10. Freeze re-coat shimmer wave
   if (sim.freezeFlash > 0.01 && deformedContour.length >= 3) {
@@ -325,60 +333,71 @@ export function renderSquishyScene(
   ctx.restore();
 }
 
-function drawDeskMat(ctx: CanvasRenderingContext2D, sim: SquishySimulation): void {
+function drawDeskMat(
+  ctx: CanvasRenderingContext2D,
+  sim: SquishySimulation,
+  viewWidth: number,
+  viewHeight: number
+): void {
   const { matTheme } = sim.preset;
-  const w = 576;
-  const h = 446;
-  const r = 34;
+  const isPortraitMobile = viewWidth < 560 && viewHeight > viewWidth * 0.92;
+  const w = isPortraitMobile ? 392 : 576;
+  const h = isPortraitMobile ? 436 : 446;
+  const r = isPortraitMobile ? 42 : 48;
 
-  // 1. Frosted silicone mat drop shadow & soft bevel
+  // 1. Cozy room spotlight glow behind the display tray (crunchy-squishy-world inspired)
   ctx.save();
+  const roomGlow = ctx.createRadialGradient(0, -18, 25, 0, 12, Math.max(w, h) * 0.68);
+  roomGlow.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  roomGlow.addColorStop(0.65, 'rgba(255, 255, 255, 0.16)');
+  roomGlow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = roomGlow;
+  ctx.fillRect(-450, -450, 900, 900);
+
+  // 2. Ceramic / porcelain tray cast shadow
   ctx.beginPath();
-  ctx.roundRect(-w / 2 + 5, -h / 2 + 12, w, h, r);
-  ctx.fillStyle = 'rgba(72, 44, 30, 0.14)';
+  ctx.roundRect(-w / 2 + 4, -h / 2 + 14, w, h, r);
+  ctx.fillStyle = 'rgba(64, 36, 26, 0.14)';
   ctx.fill();
 
-  const matGrad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-  matGrad.addColorStop(0, matTheme.matColor);
-  matGrad.addColorStop(1, shadeHex(matTheme.matColor, -0.025));
+  // 3. Soft porcelain studio tray body with subtle curved inner bevel
+  const matGrad = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+  matGrad.addColorStop(0, '#FFFFFF');
+  matGrad.addColorStop(0.55, matTheme.matColor);
+  matGrad.addColorStop(1, shadeHex(matTheme.matColor, -0.045));
 
   ctx.beginPath();
   ctx.roundRect(-w / 2, -h / 2, w, h, r);
   ctx.fillStyle = matGrad;
   ctx.fill();
 
-  // Soft silicone edge lip highlight + border
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = matTheme.matBorder;
-  ctx.stroke();
-  ctx.lineWidth = 1.2;
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+  // Soft outer rim + glossy upper highlight
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = rgba(matTheme.matBorder, 0.85);
   ctx.stroke();
 
-  // Subtle inner embossed baking mat frame
+  // Inner subtle recessed dish well
   ctx.beginPath();
-  ctx.roundRect(-w / 2 + 12, -h / 2 + 12, w - 24, h - 24, r - 8);
-  ctx.setLineDash([7, 7]);
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = rgba(matTheme.matBorder, 0.65);
+  ctx.roundRect(-w / 2 + 16, -h / 2 + 16, w - 32, h - 32, r - 12);
+  const dishGrad = ctx.createRadialGradient(0, -16, 40, 0, 10, w * 0.56);
+  dishGrad.addColorStop(0, '#FFFFFF');
+  dishGrad.addColorStop(0.78, rgba(matTheme.matColor, 0.94));
+  dishGrad.addColorStop(1, rgba(matTheme.matBorder, 0.25));
+  ctx.fillStyle = dishGrad;
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
   ctx.stroke();
-  ctx.setLineDash([]);
 
-  // Subtle grid dots on silicone mat
-  ctx.fillStyle = rgba(matTheme.matBorder, 0.45);
-  for (let y = -170; y <= 170; y += 34) {
-    for (let x = -238; x <= 238; x += 34) {
-      ctx.beginPath();
-      ctx.arc(x, y, 1.3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Subtle corner mark
-  ctx.font = '600 11px "PingFang SC", system-ui, sans-serif';
-  ctx.fillStyle = rgba(matTheme.accentColor, 0.34);
-  ctx.textAlign = 'right';
-  ctx.fillText('CRISPY SQUISHY LAB', w / 2 - 26, h / 2 - 22);
+  // Soft porcelain stand ellipse beneath the toy center
+  ctx.beginPath();
+  ctx.ellipse(0, 74, w * 0.29, 34, 0, 0, Math.PI * 2);
+  const standGrad = ctx.createLinearGradient(0, 40, 0, 108);
+  standGrad.addColorStop(0, rgba(matTheme.matBorder, 0.14));
+  standGrad.addColorStop(0.6, rgba(matTheme.matBorder, 0.26));
+  standGrad.addColorStop(1, rgba(matTheme.matBorder, 0.06));
+  ctx.fillStyle = standGrad;
+  ctx.fill();
   ctx.restore();
 }
 
@@ -465,24 +484,72 @@ function drawAccessoryUnder(ctx: CanvasRenderingContext2D, sim: SquishySimulatio
 }
 
 function drawAccessoryOver(ctx: CanvasRenderingContext2D, sim: SquishySimulation): void {
-  if (sim.preset.shape !== 'tanghulu') return;
-  const crown = sim.deformPoint(0, -124);
-  ctx.save();
-  ctx.translate(crown.x, crown.y - crown.z * 3);
-  const leaves = [-0.85, -0.35, 0.25, 0.8];
-  for (const ang of leaves) {
+  if (sim.preset.shape === 'tanghulu') {
+    const crown = sim.deformPoint(0, -124);
     ctx.save();
-    ctx.rotate(ang);
+    ctx.translate(crown.x, crown.y - crown.z * 3);
+    const leaves = [-0.92, -0.4, 0.25, 0.88];
+    for (let i = 0; i < leaves.length; i++) {
+      ctx.save();
+      ctx.rotate(leaves[i]);
+      ctx.beginPath();
+      ctx.ellipse(0, -11, 8.5, 18, 0, 0, Math.PI * 2);
+      const leafGrad = ctx.createLinearGradient(-6, -24, 6, 4);
+      leafGrad.addColorStop(0, '#6BC076');
+      leafGrad.addColorStop(1, '#368745');
+      ctx.fillStyle = leafGrad;
+      ctx.fill();
+      ctx.strokeStyle = '#2B6E38';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // Leaf center vein
+      ctx.beginPath();
+      ctx.moveTo(0, -3);
+      ctx.lineTo(0, -23);
+      ctx.strokeStyle = 'rgba(220, 255, 220, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (sim.preset.shape === 'bear') {
+    // Cute mini tangerine on bear's head (inspired by crunchy-squishy-world's bear!)
+    const topHead = sim.deformPoint(0, -104);
+    ctx.save();
+    ctx.translate(topHead.x, topHead.y - topHead.z * 4);
+    // Contact shadow
     ctx.beginPath();
-    ctx.ellipse(0, -10, 8, 17, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#47A358';
+    ctx.ellipse(0, 4, 15, 6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(85, 45, 25, 0.2)';
     ctx.fill();
-    ctx.strokeStyle = '#337E41';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
+    // Tangerine dome
+    const orangeGrad = ctx.createRadialGradient(-5, -9, 2, 0, -4, 17);
+    orangeGrad.addColorStop(0, '#FFD49A');
+    orangeGrad.addColorStop(0.5, '#F9A95E');
+    orangeGrad.addColorStop(1, '#DC7C34');
+    ctx.beginPath();
+    ctx.ellipse(0, -5, 16, 12.5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = orangeGrad;
+    ctx.fill();
+    // Specular catchlight
+    ctx.beginPath();
+    ctx.ellipse(-5, -10, 4.5, 2.2, -0.35, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.fill();
+    // Tiny green leaf
+    ctx.save();
+    ctx.translate(3, -17);
+    ctx.rotate(0.45);
+    ctx.beginPath();
+    ctx.ellipse(3, -3, 7, 3.6, -0.3, 0, Math.PI * 2);
+    ctx.fillStyle = '#7DC184';
+    ctx.fill();
+    ctx.restore();
     ctx.restore();
   }
-  ctx.restore();
 }
 
 function drawInnerCore(
@@ -519,25 +586,14 @@ function drawInnerCore(
   // Inner motifs deformed with the soft body
   drawInnerMotifs(ctx, sim, timeSec);
 
-  // Real-time 2.5D Blinn-Phong heightfield normal shading (concave dimples + convex rim highlights)
-  drawHeightfieldLightmap(ctx, sim);
+  // Real-time 2.5D Blinn-Phong heightfield normal shading (concave dimples + 3D multi-lobe volume)
+  drawHeightfieldLightmap(ctx, sim, 1.0);
 
   // Soft interior rim shadow for plumpness
   traceSmoothClosedPath(ctx, deformedContour);
-  ctx.lineWidth = 12;
-  ctx.strokeStyle = rgba(core.secondaryColor, 0.34);
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = rgba(core.secondaryColor, 0.42);
   ctx.stroke();
-
-  // Subtle wet glossy sheen
-  const topLeft = sim.deformPoint(-52, -64);
-  ctx.save();
-  ctx.translate(topLeft.x, topLeft.y);
-  ctx.rotate(-0.48);
-  ctx.beginPath();
-  ctx.ellipse(0, 0, 42, 13, 0, 0, Math.PI * 2);
-  ctx.fillStyle = `rgba(255, 255, 255, ${(0.22 + core.translucency * 0.28).toFixed(2)})`;
-  ctx.fill();
-  ctx.restore();
 
   // True 2D Metaball Liquid Ooze Pool (continuous custard/syrup surface tension!)
   if (core.oozeColor && sim.oozeBlobs.length > 0) {
@@ -566,42 +622,55 @@ function drawMetaballOoze(
   const scaleToTex = (OOZE_RES - 1) / OOZE_SPAN;
   const invScale = OOZE_SPAN / (OOZE_RES - 1);
 
+  let gMinPx = OOZE_RES;
+  let gMaxPx = -1;
+  let gMinPy = OOZE_RES;
+  let gMaxPy = -1;
+
   for (const blob of sim.oozeBlobs) {
     const pos = sim.deformPoint(blob.anchor.x + blob.dx, blob.anchor.y + blob.dy);
-    const wobble = 1 + Math.sin(blob.wobblePhase) * 0.04;
-    const r = blob.radius * 1.15 * wobble;
-    const r2 = r * r;
-    const reach = r * 2.15;
+    const wobble = blob.wobbleAmp > 0 ? 1 + Math.sin(blob.wobblePhase) * blob.wobbleAmp : 1;
+    // Broad Wyvill influence radius blends individual droplets into a single unified sauce puddle
+    const reach = blob.radius * 2.15 * wobble;
+    const reach2 = reach * reach;
 
     const minPx = Math.max(0, Math.floor((pos.x - reach - OOZE_MIN) * scaleToTex));
     const maxPx = Math.min(OOZE_RES - 1, Math.ceil((pos.x + reach - OOZE_MIN) * scaleToTex));
     const minPy = Math.max(0, Math.floor((pos.y - reach - OOZE_MIN) * scaleToTex));
     const maxPy = Math.min(OOZE_RES - 1, Math.ceil((pos.y + reach - OOZE_MIN) * scaleToTex));
+    if (minPx > maxPx || minPy > maxPy) continue;
+
+    if (minPx < gMinPx) gMinPx = minPx;
+    if (maxPx > gMaxPx) gMaxPx = maxPx;
+    if (minPy < gMinPy) gMinPy = minPy;
+    if (maxPy > gMaxPy) gMaxPy = maxPy;
 
     for (let py = minPy; py <= maxPy; py++) {
       const wy = OOZE_MIN + py * invScale;
       const dy = wy - pos.y;
+      const dy2 = dy * dy;
       for (let px = minPx; px <= maxPx; px++) {
         const wx = OOZE_MIN + px * invScale;
         const dx = wx - pos.x;
-        const d2 = dx * dx + dy * dy + r2 * 0.18;
-        const contrib = r2 / d2;
-        if (contrib > 0.04) {
-          const idx = py * OOZE_RES + px;
-          phi[idx] += contrib;
-          const gradFactor = (-2 * r2) / (d2 * d2);
-          gx[idx] += dx * gradFactor;
-          gy[idx] += dy * gradFactor;
-        }
+        const d2 = dx * dx + dy2;
+        if (d2 >= reach2) continue;
+        const u = 1 - d2 / reach2;
+        const idx = py * OOZE_RES + px;
+        phi[idx] += u * u;
+        const gradFactor = (-4 * u) / reach2;
+        gx[idx] += dx * gradFactor;
+        gy[idx] += dy * gradFactor;
       }
     }
   }
 
+  if (gMaxPx < gMinPx || gMaxPy < gMinPy) return;
+
   const [baseR, baseG, baseB] = parseHex(core.oozeColor);
   const [hiR, hiG, hiB] = parseHex(core.oozeHighlightColor);
-  const [rimR, rimG, rimB] = parseHex(shadeHex(core.oozeColor, -0.26));
+  const [rimR, rimG, rimB] = parseHex(shadeHex(core.oozeColor, -0.32));
 
-  // Studio light direction
+  // Studio light direction (top-left)
   const Lx = -0.422;
   const Ly = -0.523;
   const Lz = 0.74;
@@ -609,60 +678,78 @@ function drawMetaballOoze(
   const Hy = -0.28;
   const Hz = 0.933;
 
-  const threshold = 0.88;
-  for (let i = 0; i < phi.length; i++) {
-    const v = phi[i];
-    const pIdx = i * 4;
-    if (v < threshold - 0.16) continue;
+  const threshold = 0.32;
+  const shadowMargin = 0.09;
 
-    // Soft exterior contact shadow right around puddle meniscus
-    if (v < threshold) {
-      const shadowT = clamp((v - (threshold - 0.16)) / 0.16, 0, 1);
-      data[pIdx] = rimR;
-      data[pIdx + 1] = rimG;
-      data[pIdx + 2] = rimB;
-      data[pIdx + 3] = Math.round(shadowT * 90);
-      continue;
+  for (let py = gMinPy; py <= gMaxPy; py++) {
+    const wy = OOZE_MIN + py * invScale;
+    const macroNyBase = clamp(-wy / 260, -0.22, 0.22);
+    for (let px = gMinPx; px <= gMaxPx; px++) {
+      const i = py * OOZE_RES + px;
+      const v = phi[i];
+      const excess = v - threshold;
+      if (excess < -shadowMargin) continue;
+
+      const pIdx = i * 4;
+      // Soft contact shadow along outer sauce perimeter
+      if (excess < 0) {
+        const shadowT = clamp((excess + shadowMargin) / shadowMargin, 0, 1);
+        data[pIdx] = rimR;
+        data[pIdx + 1] = rimG;
+        data[pIdx + 2] = rimB;
+        data[pIdx + 3] = Math.round(shadowT * shadowT * 68);
+        continue;
+      }
+
+      const wx = OOZE_MIN + px * invScale;
+      const edgeAlpha = clamp(excess / 0.085, 0, 1);
+      // Pool surface tension levels off smoothly inside the puddle so merged blobs form one flat glossy glaze
+      const poolT = 1 - Math.exp(-excess * 6.5);
+      const rimSlopeWeight = Math.exp(-excess * 4.6);
+
+      const macroNx = clamp(-wx / 260, -0.22, 0.22);
+      const nxRaw = -gx[i] * 26 * rimSlopeWeight + macroNx;
+      const nyRaw = -gy[i] * 26 * rimSlopeWeight + macroNyBase;
+      const nzRaw = 1.0;
+      const nLen = Math.hypot(nxRaw, nyRaw, nzRaw) || 1;
+      const nx = nxRaw / nLen;
+      const ny = nyRaw / nLen;
+      const nz = nzRaw / nLen;
+
+      const ndotl = clamp(nx * Lx + ny * Ly + nz * Lz, 0.42, 1);
+      const ndoth = Math.max(0, nx * Hx + ny * Hy + nz * Hz);
+      // Subtle glossy meniscus sheen only along curved upper-left rim; never bright saddle spots between blobs
+      const rimSpec =
+        ndoth > 0.89 ? Math.pow((ndoth - 0.89) / 0.11, 2) * 0.48 * rimSlopeWeight : 0;
+      const glazeSheen =
+        ndoth > 0.94 ? Math.pow((ndoth - 0.94) / 0.06, 2) * 0.14 * poolT : 0;
+      const spec = rimSpec + glazeSheen;
+
+      const edgeWarmth = (1 - poolT) * 0.42;
+      const litScale = 0.84 + ndotl * 0.24;
+      let r = lerp(baseR, hiR, edgeWarmth) * litScale;
+      let g = lerp(baseG, hiG, edgeWarmth) * litScale;
+      let b = lerp(baseB, hiB, edgeWarmth) * litScale;
+
+      if (excess < 0.09) {
+        const outerDark = 1 - excess / 0.09;
+        r = lerp(r, rimR, outerDark * 0.28);
+        g = lerp(g, rimG, outerDark * 0.28);
+        b = lerp(b, rimB, outerDark * 0.28);
+      }
+
+      const specTargetR = lerp(hiR, 255, 0.55);
+      const specTargetG = lerp(hiG, 255, 0.55);
+      const specTargetB = lerp(hiB, 255, 0.55);
+      r = clamp(lerp(r, specTargetR, spec), 0, 255);
+      g = clamp(lerp(g, specTargetG, spec), 0, 255);
+      b = clamp(lerp(b, specTargetB, spec), 0, 255);
+
+      data[pIdx] = Math.round(r);
+      data[pIdx + 1] = Math.round(g);
+      data[pIdx + 2] = Math.round(b);
+      data[pIdx + 3] = Math.round(edgeAlpha * (192 + poolT * 38));
     }
-
-    const edgeAlpha = clamp((v - threshold) / 0.18, 0, 1);
-    const domeT = clamp((v - threshold) / 1.45, 0, 1);
-
-    // Fluid meniscus normal from scalar potential gradient
-    const nxRaw = -gx[i] * 14;
-    const nyRaw = -gy[i] * 14;
-    const nzRaw = 0.85 + domeT * 1.1;
-    const nLen = Math.hypot(nxRaw, nyRaw, nzRaw) || 1;
-    const nx = nxRaw / nLen;
-    const ny = nyRaw / nLen;
-    const nz = nzRaw / nLen;
-
-    const ndotl = clamp(nx * Lx + ny * Ly + nz * Lz, 0.25, 1);
-    const ndoth = Math.max(0, nx * Hx + ny * Hy + nz * Hz);
-    const spec = ndoth > 0.86 ? Math.pow(ndoth, 34) * 0.85 : 0;
-
-    // Blend thick inner highlight color subtly with base color & meniscus rim darkening
-    const centerMix = domeT * 0.36;
-    const litScale = 0.78 + ndotl * 0.34;
-    let r = lerp(baseR, hiR, centerMix) * litScale;
-    let g = lerp(baseG, hiG, centerMix) * litScale;
-    let b = lerp(baseB, hiB, centerMix) * litScale;
-
-    if (domeT < 0.18) {
-      const rimMix = 1 - domeT / 0.18;
-      r = lerp(r, rimR, rimMix * 0.32);
-      g = lerp(g, rimG, rimMix * 0.32);
-      b = lerp(b, rimB, rimMix * 0.32);
-    }
-
-    r = clamp(r + spec * 255, 0, 255);
-    g = clamp(g + spec * 255, 0, 255);
-    b = clamp(b + spec * 255, 0, 255);
-
-    data[pIdx] = Math.round(r);
-    data[pIdx + 1] = Math.round(g);
-    data[pIdx + 2] = Math.round(b);
-    data[pIdx + 3] = Math.round(edgeAlpha * 238);
   }
 
   cache.ctx.putImageData(img, 0, 0);
@@ -674,7 +761,8 @@ function drawMetaballOoze(
 
 function drawHeightfieldLightmap(
   ctx: CanvasRenderingContext2D,
-  sim: SquishySimulation
+  sim: SquishySimulation,
+  intensity = 1.0
 ): void {
   const cache = getLightmapCache();
   if (!cache) return;
@@ -689,7 +777,7 @@ function drawHeightfieldLightmap(
   // 1. Compute deformed total height & central-difference surface normals
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    heights[i] = n.restDomeH + n.z * 0.88;
+    heights[i] = n.restDomeH + n.z * 0.95;
     mapX[i] = (n.x - LIGHTMAP_MIN) * scaleToTex;
     mapY[i] = (n.y - LIGHTMAP_MIN) * scaleToTex;
   }
@@ -709,8 +797,8 @@ function drawHeightfieldLightmap(
 
       const dx = Math.max(8, nR.x - nL.x);
       const dy = Math.max(8, nD.y - nU.y);
-      const dhdx = ((heights[j * GRID_SIZE + iR] - heights[j * GRID_SIZE + iL]) / dx) * 34;
-      const dhdy = ((heights[jD * GRID_SIZE + i] - heights[jU * GRID_SIZE + i]) / dy) * 34;
+      const dhdx = ((heights[j * GRID_SIZE + iR] - heights[j * GRID_SIZE + iL]) / dx) * 44;
+      const dhdy = ((heights[jD * GRID_SIZE + i] - heights[jU * GRID_SIZE + i]) / dy) * 44;
 
       const rx = -dhdx;
       const ry = -dhdy;
@@ -730,9 +818,9 @@ function drawHeightfieldLightmap(
   const Hy = -0.28;
   const Hz = 0.933;
 
-  const [sr, sg, sb] = parseHex(shadeHex(preset.core.secondaryColor, -0.22));
-  const specPower = 22;
-  const specBoost = 0.34 + preset.core.translucency * 0.42;
+  const [sr, sg, sb] = parseHex(shadeHex(preset.core.secondaryColor, -0.28));
+  const specPower = 18;
+  const specBoost = (0.32 + preset.core.translucency * 0.45) * intensity;
 
   const rasterTri = (i0: number, i1: number, i2: number) => {
     const x0 = mapX[i0];
@@ -771,16 +859,16 @@ function drawHeightfieldLightmap(
         const ndotl = pnx * Lx + pny * Ly + pnz * Lz;
         const pIdx = (py * LIGHTMAP_RES + px) * 4;
 
-        if (ndotl < 0.72) {
-          const shadowA = clamp((0.72 - ndotl) * 0.48, 0, 0.36);
+        if (ndotl < 0.7) {
+          const shadowA = clamp((0.7 - ndotl) * 0.54 * intensity, 0, 0.44);
           data[pIdx] = sr;
           data[pIdx + 1] = sg;
           data[pIdx + 2] = sb;
           data[pIdx + 3] = Math.round(shadowA * 255);
         } else {
           const ndoth = Math.max(0, pnx * Hx + pny * Hy + pnz * Hz);
-          if (ndoth > 0.85) {
-            const specA = clamp(Math.pow(ndoth, specPower) * specBoost, 0, 0.45);
+          if (ndoth > 0.82) {
+            const specA = clamp(Math.pow(ndoth, specPower) * specBoost, 0, 0.55);
             data[pIdx] = 255;
             data[pIdx + 1] = 255;
             data[pIdx + 2] = 255;
@@ -822,24 +910,147 @@ function drawInnerMotifs(
   timeSec: number
 ): void {
   const { innerMotif, motifColors } = sim.preset.core;
+  const shape = sim.preset.shape;
 
   if (innerMotif === 'paw-pads') {
+    // Plump 3D raised jelly toe beans + chubby heart-like palm pad
     const pads = [
-      { x: 0, y: 38, rx: 46, ry: 36 },
-      { x: -82, y: -50, rx: 17, ry: 15 },
-      { x: -30, y: -79, rx: 18, ry: 16 },
-      { x: 30, y: -79, rx: 18, ry: 16 },
-      { x: 82, y: -50, rx: 17, ry: 15 },
+      { x: 0, y: 36, rx: 46, ry: 34, tilt: 0 },
+      { x: -84, y: -52, rx: 18, ry: 21, tilt: -0.25 },
+      { x: -31, y: -82, rx: 19, ry: 22, tilt: -0.08 },
+      { x: 31, y: -82, rx: 19, ry: 22, tilt: 0.08 },
+      { x: 84, y: -52, rx: 18, ry: 21, tilt: 0.25 },
     ];
     for (const pad of pads) {
       const p = sim.deformPoint(pad.x, pad.y);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(pad.tilt);
+
+      // Soft contact shadow around raised jelly bean
       ctx.beginPath();
-      ctx.ellipse(p.x, p.y, pad.rx, pad.ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = rgba(motifColors[0], 0.56);
+      ctx.ellipse(1.5, 3, pad.rx * 1.04, pad.ry * 1.04, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(135, 18, 62, 0.2)';
+      ctx.fill();
+
+      // 3D plump jelly pad fill
+      const padGrad = ctx.createRadialGradient(
+        -pad.rx * 0.28,
+        -pad.ry * 0.3,
+        pad.rx * 0.12,
+        0,
+        0,
+        Math.max(pad.rx, pad.ry) * 1.15
+      );
+      padGrad.addColorStop(0, '#FFA3C4');
+      padGrad.addColorStop(0.5, motifColors[0]);
+      padGrad.addColorStop(1, '#B8144E');
+      ctx.beginPath();
+      ctx.ellipse(0, 0, pad.rx, pad.ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = padGrad;
+      ctx.fill();
+
+      // Crisp glossy catchlight
+      ctx.beginPath();
+      ctx.ellipse(-pad.rx * 0.26, -pad.ry * 0.3, pad.rx * 0.38, pad.ry * 0.22, -0.3, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+      ctx.fill();
+      ctx.restore();
+    }
+  } else if (shape === 'bear') {
+    // Sculpted adorable cream bear details inspired by bear.webp!
+    const earL = sim.deformPoint(-53, -90);
+    const earR = sim.deformPoint(53, -90);
+    for (const ear of [earL, earR]) {
+      ctx.beginPath();
+      ctx.ellipse(ear.x, ear.y, 15, 14, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(244, 178, 184, 0.85)';
+      ctx.fill();
+    }
+
+    // Cream belly patch
+    const belly = sim.deformPoint(0, 52);
+    const bellyGrad = ctx.createRadialGradient(belly.x - 8, belly.y - 12, 8, belly.x, belly.y, 50);
+    bellyGrad.addColorStop(0, '#FFFDF9');
+    bellyGrad.addColorStop(1, '#F6EAD8');
+    ctx.beginPath();
+    ctx.ellipse(belly.x, belly.y, 44, 42, 0, 0, Math.PI * 2);
+    ctx.fillStyle = bellyGrad;
+    ctx.fill();
+
+    // Rosy cheeks
+    const cheekL = sim.deformPoint(-38, -32);
+    const cheekR = sim.deformPoint(38, -32);
+    for (const ch of [cheekL, cheekR]) {
+      ctx.beginPath();
+      ctx.ellipse(ch.x, ch.y, 13, 7.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(242, 152, 162, 0.72)';
+      ctx.fill();
+    }
+
+    // Plump cream snout + cocoa nose + cute w smile
+    const snout = sim.deformPoint(0, -30);
+    ctx.beginPath();
+    ctx.ellipse(snout.x, snout.y, 24, 17, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFF9F0';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(snout.x, snout.y - 5, 7.2, 5.2, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#5C3C36';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(snout.x - 2, snout.y - 6.8, 2.2, 1.2, -0.3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.fill();
+
+    ctx.strokeStyle = '#6A463E';
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(snout.x - 4.5, snout.y + 3, 4.5, 0, Math.PI * 0.92);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(snout.x + 4.5, snout.y + 3, 4.5, Math.PI * 0.08, Math.PI);
+    ctx.stroke();
+
+    // Shiny eyes with twin catchlights
+    const eyeL = sim.deformPoint(-24, -48);
+    const eyeR = sim.deformPoint(24, -48);
+    for (const eye of [eyeL, eyeR]) {
+      ctx.beginPath();
+      ctx.ellipse(eye.x, eye.y, 6.2, 7.2, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#3E2925';
       ctx.fill();
       ctx.beginPath();
-      ctx.ellipse(p.x - pad.rx * 0.2, p.y - pad.ry * 0.25, pad.rx * 0.45, pad.ry * 0.32, -0.2, 0, Math.PI * 2);
-      ctx.fillStyle = rgba('#FFFFFF', 0.36);
+      ctx.arc(eye.x - 2, eye.y - 2.3, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(eye.x + 1.8, eye.y + 2, 1.1, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fill();
+    }
+
+    // Little paw pad dots on feet
+    const footL = sim.deformPoint(-46, 108);
+    const footR = sim.deformPoint(46, 108);
+    for (const ft of [footL, footR]) {
+      ctx.beginPath();
+      ctx.ellipse(ft.x, ft.y + 2, 12, 8, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 245, 234, 0.75)';
+      ctx.fill();
+    }
+  } else if (shape === 'tanghulu') {
+    // Valley crease shading between the 3 stacked strawberries so each berry reads as a 3D sphere
+    for (const creaseY of [-38, 44]) {
+      const cPt = sim.deformPoint(0, creaseY);
+      const creaseGrad = ctx.createRadialGradient(cPt.x, cPt.y, 4, cPt.x, cPt.y, 64);
+      creaseGrad.addColorStop(0, 'rgba(90, 4, 18, 0.34)');
+      creaseGrad.addColorStop(1, 'rgba(90, 4, 18, 0)');
+      ctx.fillStyle = creaseGrad;
+      ctx.beginPath();
+      ctx.ellipse(cPt.x, cPt.y, 66, 14, 0, 0, Math.PI * 2);
       ctx.fill();
     }
   } else if (innerMotif === 'vanilla-swirl' || innerMotif === 'matcha-cream') {
@@ -855,22 +1066,32 @@ function drawInnerMotifs(
         else ctx.lineTo(dp.x, dp.y);
       }
       ctx.lineWidth = 12;
-      ctx.strokeStyle = rgba(motifColors[0], 0.38);
+      ctx.strokeStyle = rgba(motifColors[0], 0.34);
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  // Suspended glitter / seeds / bubbles
+  // Suspended glitter / seeds / bubbles / vanilla bean specks
   for (const item of sim.innerGlitter) {
     const dp = sim.deformPoint(item.pos.x, item.pos.y);
     ctx.save();
     ctx.translate(dp.x, dp.y);
     ctx.rotate(item.angle);
     if (innerMotif === 'strawberry-seeds') {
+      // Sunken berry dimple + golden seed + tiny specular dot
       ctx.beginPath();
-      ctx.ellipse(0, 0, item.size * 0.55, item.size * 0.95, 0, 0, Math.PI * 2);
+      ctx.ellipse(0.5, 0.8, item.size * 0.72, item.size * 1.15, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(105, 6, 22, 0.35)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0, 0, item.size * 0.52, item.size * 0.92, 0, 0, Math.PI * 2);
       ctx.fillStyle = item.color;
+      ctx.fill();
+    } else if (innerMotif === 'vanilla-swirl') {
+      ctx.beginPath();
+      ctx.arc(0, 0, 1.35, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(72, 44, 28, 0.45)';
       ctx.fill();
     } else if (innerMotif === 'grape-bubbles') {
       ctx.beginPath();
@@ -908,12 +1129,17 @@ function drawFourPointStar(
   ctx.closePath();
 }
 
-function drawCrispyShell(ctx: CanvasRenderingContext2D, sim: SquishySimulation): void {
+function drawCrispyShell(
+  ctx: CanvasRenderingContext2D,
+  sim: SquishySimulation,
+  deformedContour: Vec2[]
+): void {
   const { shell } = sim.preset;
   const thicknessCfg = SHELL_THICKNESS_PARAMS[sim.thickness];
   const bevel = thicknessCfg.bevelDepth;
   const baseThreshold = thicknessCfg.crackThresholdScale / shell.brittleness;
   const grainPat = getGrainPattern(ctx, shell.audioProfile);
+  const isGlassy = shell.audioProfile === 'crystal-sugar';
 
   // Sort intact shards first, then cracked lifted shards on top
   const intact: ShellShard[] = [];
@@ -925,167 +1151,177 @@ function drawCrispyShell(ctx: CanvasRenderingContext2D, sim: SquishySimulation):
   }
   cracked.sort((a, b) => a.liftZ - b.liftZ);
 
-  const ordered = [...intact, ...cracked];
+  const renderShardGroup = (group: ShellShard[]) => {
+    for (const shard of group) {
+      const defCenter = sim.deformPoint(shard.centroid.x, shard.centroid.y);
+      const gapShrink = shard.cracked ? 0.04 + shard.crackAmount * 0.075 : 0;
 
-  for (const shard of ordered) {
-    const defCenter = sim.deformPoint(shard.centroid.x, shard.centroid.y);
-    const gapShrink = shard.cracked ? 0.04 + shard.crackAmount * 0.075 : 0;
-
-    const pts: Vec2[] = [];
-    const vertLifts: number[] = [];
-    let maxVertLift = 0;
-    for (const v of shard.polygon) {
-      const dv = sim.deformPoint(v.x, v.y);
-      let vertLift = 0;
-      let projX = dv.x;
-      let projY = dv.y;
-      if (shard.cracked) {
-        const relX = dv.x - defCenter.x;
-        const relY = dv.y - defCenter.y;
-        vertLift = Math.max(
-          0.4,
-          shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36
-        );
-        projX = lerp(dv.x, defCenter.x, gapShrink) + shard.tiltX * vertLift * 0.22;
-        projY = lerp(dv.y, defCenter.y, gapShrink) - vertLift * 0.88;
+      const pts: Vec2[] = [];
+      const vertLifts: number[] = [];
+      let maxVertLift = 0;
+      for (const v of shard.polygon) {
+        const dv = sim.deformPoint(v.x, v.y);
+        let vertLift = 0;
+        let projX = dv.x;
+        let projY = dv.y;
+        if (shard.cracked) {
+          const relX = dv.x - defCenter.x;
+          const relY = dv.y - defCenter.y;
+          vertLift = Math.max(
+            0.4,
+            shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36
+          );
+          projX = lerp(dv.x, defCenter.x, gapShrink) + shard.tiltX * vertLift * 0.22;
+          projY = lerp(dv.y, defCenter.y, gapShrink) - vertLift * 0.88;
+        }
+        pts.push({ x: projX, y: projY });
+        vertLifts.push(vertLift);
+        if (vertLift > maxVertLift) maxVertLift = vertLift;
       }
-      pts.push({ x: projX, y: projY });
-      vertLifts.push(vertLift);
-      if (vertLift > maxVertLift) maxVertLift = vertLift;
-    }
-    if (pts.length < 3) continue;
+      if (pts.length < 3) continue;
 
-    // Per-shard 3D dome & tilt normal lighting
-    const domeNx = -defCenter.x / 175 + (shard.cracked ? shard.tiltX * 1.15 : 0);
-    const domeNy = -defCenter.y / 175 + (shard.cracked ? shard.tiltY * 1.15 : 0);
-    const nLen = Math.hypot(domeNx, domeNy, 1.15) || 1;
-    const ndotl = (domeNx * -0.422 + domeNy * -0.523 + 1.15 * 0.74) / nLen;
-    const lightDelta = clamp((ndotl - 0.62) * 0.24, -0.09, 0.11);
+      // Per-shard 3D dome & tilt normal lighting
+      const domeNx = -defCenter.x / 175 + (shard.cracked ? shard.tiltX * 1.15 : 0);
+      const domeNy = -defCenter.y / 175 + (shard.cracked ? shard.tiltY * 1.15 : 0);
+      const nLen = Math.hypot(domeNx, domeNy, 1.15) || 1;
+      const ndotl = (domeNx * -0.422 + domeNy * -0.523 + 1.15 * 0.74) / nLen;
+      const lightDelta = clamp((ndotl - 0.62) * 0.24, -0.09, 0.11);
 
-    // 1. Cast shadow under levered/lifted cracked plate
-    if (shard.cracked && maxVertLift > 0.6) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x + 2.2, pts[0].y + vertLifts[0] + 2.4);
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i].x + 2.2, pts[i].y + vertLifts[i] + 2.4);
-      }
-      ctx.closePath();
-      ctx.fillStyle = `rgba(38, 18, 12, ${clamp(maxVertLift * 0.044, 0.09, 0.34).toFixed(2)})`;
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // 2. Extruded shell cross-section thickness edge (scales with lever tilt!)
-    if (shard.cracked) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x + 0.8, pts[0].y + bevel + vertLifts[0] * 0.24);
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i].x + 0.8, pts[i].y + bevel + vertLifts[i] * 0.24);
-      }
-      ctx.closePath();
-      ctx.fillStyle = rgba(shell.edgeColor, Math.min(1, shell.opacity + 0.24));
-      ctx.fill();
-      ctx.lineWidth = 0.75;
-      ctx.strokeStyle = rgba(shell.crackLineColor, 0.35);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 3. Top crispy plate face with 3D directional dome shade + material micro-grain
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) {
-      ctx.lineTo(pts[i].x, pts[i].y);
-    }
-    ctx.closePath();
-
-    const plateGrad = ctx.createRadialGradient(-48, -58, 18, 22, 32, 225);
-    const tintedBase = shadeHex(
-      shell.baseColor,
-      shard.shadeBias * (shard.cracked ? 0.85 : 0.14) + lightDelta
-    );
-    const tintedSec = shadeHex(shell.secondaryColor, lightDelta * 0.8);
-    plateGrad.addColorStop(0, rgba(shell.highlightColor, shell.opacity * 0.94));
-    plateGrad.addColorStop(0.32, rgba(tintedBase, shell.opacity));
-    plateGrad.addColorStop(1, rgba(tintedSec, shell.opacity));
-    ctx.fillStyle = plateGrad;
-    ctx.fill();
-
-    // Subtle material grain texture overlay (cocoa, baked cookie, sugar sparkle, wax)
-    if (grainPat) {
-      ctx.save();
-      ctx.clip();
-      ctx.fillStyle = grainPat;
-      ctx.fillRect(-190, -190, 380, 380);
-      ctx.restore();
-    }
-
-    // Pre-crack stress whitening / crazing glow when intact plate nears yield
-    if (!shard.cracked) {
-      const stressRatio = shard.stress / (shard.threshold * baseThreshold);
-      if (stressRatio > 0.52) {
-        const haze = clamp((stressRatio - 0.52) * 0.35, 0, 0.22);
-        ctx.fillStyle = rgba(shell.crackLineColor, haze);
+      // 1. Deep crevice cast shadow under levered/lifted cracked plate
+      if (shard.cracked && maxVertLift > 0.5) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x + 2.4, pts[0].y + vertLifts[0] + 2.8);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x + 2.4, pts[i].y + vertLifts[i] + 2.8);
+        }
+        ctx.closePath();
+        ctx.fillStyle = `rgba(28, 12, 8, ${clamp(maxVertLift * 0.052, 0.12, 0.42).toFixed(2)})`;
         ctx.fill();
+        ctx.restore();
       }
-      ctx.lineWidth = 0.85;
-      ctx.strokeStyle = rgba(tintedBase, shell.opacity * 0.72);
-      ctx.stroke();
-    } else {
-      ctx.lineWidth = 1.2;
-      ctx.strokeStyle = rgba(shell.crackLineColor, 0.78);
-      ctx.stroke();
-    }
 
-    // 4. Curved studio softbox reflection mapped onto plate (breaks along cracks!)
-    const centerLiftY = shard.cracked ? -shard.liftZ * 0.88 : 0;
-    if (shell.glossiness > 0.45) {
+      // 2. Extruded shell cross-section thickness edge (natural crust color, no cartoon outline!)
+      if (shard.cracked) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x + 0.8, pts[0].y + bevel + vertLifts[0] * 0.26);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x + 0.8, pts[i].y + bevel + vertLifts[i] * 0.26);
+        }
+        ctx.closePath();
+        ctx.fillStyle = rgba(shell.edgeColor, Math.min(1, shell.opacity + 0.35));
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 3. Top crispy plate face with 3D directional dome shade + material micro-grain
       ctx.save();
-      ctx.clip();
-      const glossCenter = sim.deformPoint(-54, -64);
-      ctx.translate(
-        glossCenter.x + (shard.cracked ? shard.tiltX * 14 : 0),
-        glossCenter.y + centerLiftY + (shard.cracked ? shard.tiltY * 14 : 0)
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x, pts[i].y);
+      }
+      ctx.closePath();
+
+      const plateGrad = ctx.createRadialGradient(-48, -58, 18, 22, 32, 225);
+      const tintedBase = shadeHex(
+        shell.baseColor,
+        shard.shadeBias * (shard.cracked ? 0.85 : 0.14) + lightDelta
       );
-      ctx.rotate(-0.52);
-
-      // Soft studio window reflection arc
-      ctx.beginPath();
-      ctx.roundRect(-44, -13, 88, 22, 11);
-      ctx.fillStyle = `rgba(255, 255, 255, ${(shell.glossiness * 0.32).toFixed(2)})`;
+      const tintedSec = shadeHex(shell.secondaryColor, lightDelta * 0.8);
+      plateGrad.addColorStop(0, rgba(shell.highlightColor, shell.opacity * 0.94));
+      plateGrad.addColorStop(0.32, rgba(tintedBase, shell.opacity));
+      plateGrad.addColorStop(1, rgba(tintedSec, shell.opacity));
+      ctx.fillStyle = plateGrad;
       ctx.fill();
 
-      // Secondary crisp rim glint
-      ctx.beginPath();
-      ctx.ellipse(86, 134, 34, 7, 0.22, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(255, 255, 255, ${(shell.glossiness * 0.16).toFixed(2)})`;
-      ctx.fill();
+      // Subtle material grain texture overlay
+      if (grainPat) {
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = grainPat;
+        ctx.fillRect(-190, -190, 380, 380);
+        ctx.restore();
+      }
+
+      // Pre-crack stress whitening / natural fractured edge bevel (no bright white wireframe on opaque shells!)
+      if (!shard.cracked) {
+        const stressRatio = shard.stress / (shard.threshold * baseThreshold);
+        if (stressRatio > 0.52) {
+          const haze = clamp((stressRatio - 0.52) * 0.35, 0, 0.22);
+          ctx.fillStyle = rgba(shell.crackLineColor, haze);
+          ctx.fill();
+        }
+        ctx.lineWidth = 0.7;
+        ctx.strokeStyle = rgba(tintedBase, shell.opacity * 0.68);
+        ctx.stroke();
+      } else {
+        ctx.lineWidth = isGlassy ? 1.25 : 0.9;
+        ctx.strokeStyle = isGlassy
+          ? 'rgba(255, 255, 255, 0.84)'
+          : rgba(shadeHex(shell.edgeColor, 0.1), 0.58);
+        ctx.stroke();
+      }
+
+      // 4. Curved studio softbox reflection mapped onto plate (breaks along cracks!)
+      const centerLiftY = shard.cracked ? -shard.liftZ * 0.88 : 0;
+      if (shell.glossiness > 0.45) {
+        ctx.save();
+        ctx.clip();
+        const glossCenter = sim.deformPoint(-54, -64);
+        ctx.translate(
+          glossCenter.x + (shard.cracked ? shard.tiltX * 14 : 0),
+          glossCenter.y + centerLiftY + (shard.cracked ? shard.tiltY * 14 : 0)
+        );
+        ctx.rotate(-0.52);
+
+        ctx.beginPath();
+        ctx.roundRect(-44, -13, 88, 22, 11);
+        ctx.fillStyle = `rgba(255, 255, 255, ${(shell.glossiness * 0.34).toFixed(2)})`;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.ellipse(86, 134, 34, 7, 0.22, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 255, 255, ${(shell.glossiness * 0.16).toFixed(2)})`;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 5. Baked toppings anchored to this plate (tracking levered plate lift)
+      for (const t of shard.toppings) {
+        const tp = sim.deformPoint(t.offset.x, t.offset.y);
+        let tx = tp.x;
+        let ty = tp.y;
+        if (shard.cracked) {
+          const relX = tp.x - defCenter.x;
+          const relY = tp.y - defCenter.y;
+          const tLift = Math.max(
+            0.4,
+            shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36
+          );
+          tx = lerp(tp.x, defCenter.x, gapShrink) + shard.tiltX * tLift * 0.22;
+          ty = lerp(tp.y, defCenter.y, gapShrink) - tLift * 0.88;
+        }
+        drawTopping(ctx, t, tx, ty);
+      }
+
       ctx.restore();
     }
+  };
 
-    // 5. Baked toppings anchored to this plate (tracking levered plate lift)
-    for (const t of shard.toppings) {
-      const tp = sim.deformPoint(t.offset.x, t.offset.y);
-      let tx = tp.x;
-      let ty = tp.y;
-      if (shard.cracked) {
-        const relX = tp.x - defCenter.x;
-        const relY = tp.y - defCenter.y;
-        const tLift = Math.max(
-          0.4,
-          shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36
-        );
-        tx = lerp(tp.x, defCenter.x, gapShrink) + shard.tiltX * tLift * 0.22;
-        ty = lerp(tp.y, defCenter.y, gapShrink) - tLift * 0.88;
-      }
-      drawTopping(ctx, t, tx, ty);
-    }
-
+  // Render intact shell base plates, then overlay real 3D multi-lobe dome heightfield shading across the intact shell!
+  renderShardGroup(intact);
+  if (intact.length > 0 && deformedContour.length >= 3) {
+    ctx.save();
+    traceSmoothClosedPath(ctx, deformedContour);
+    ctx.clip();
+    drawHeightfieldLightmap(ctx, sim, isGlassy ? 0.35 : 0.78);
     ctx.restore();
   }
+
+  // Render lifted cracked plates above intact shell
+  renderShardGroup(cracked);
 
   // 6. Jagged shared hairline stress fractures BEFORE full plate detachment
   ctx.save();
@@ -1140,11 +1376,21 @@ function drawTopping(
   switch (t.kind) {
     case 'almond-nibs': {
       ctx.beginPath();
+      ctx.moveTo(-t.size * 0.8 + 1, -t.size * 0.4 + 1.4);
+      ctx.lineTo(t.size * 0.85 + 1, -t.size * 0.15 + 1.4);
+      ctx.lineTo(t.size * 0.45 + 1, t.size * 0.6 + 1.4);
+      ctx.lineTo(-t.size * 0.6 + 1, t.size * 0.45 + 1.4);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(25, 10, 4, 0.35)';
+      ctx.fill();
+
+      ctx.beginPath();
       ctx.moveTo(-t.size * 0.8, -t.size * 0.4);
       ctx.lineTo(t.size * 0.85, -t.size * 0.15);
       ctx.lineTo(t.size * 0.45, t.size * 0.6);
       ctx.lineTo(-t.size * 0.6, t.size * 0.45);
       ctx.closePath();
+      ctx.fillStyle = t.color;
       ctx.fill();
       break;
     }
@@ -1247,8 +1493,8 @@ function drawCrumb(
     ctx.restore();
   }
 
-  ctx.lineWidth = 0.8;
-  ctx.strokeStyle = rgba(c.highlightColor, upsideDown ? 0.22 : 0.45);
+  ctx.lineWidth = 0.7;
+  ctx.strokeStyle = rgba(shadeHex(c.edgeColor, 0.08), upsideDown ? 0.25 : 0.45);
   ctx.stroke();
 
   if (!upsideDown) {
@@ -1313,11 +1559,23 @@ function drawToolOverlay(
   sim: SquishySimulation,
   input: PointerInput
 ): void {
-  // Check if pointer is roughly near the mat
+  const accent = sim.preset.matTheme.accentColor;
+
+  // Multi-touch real fingers take precedence!
+  if (input.touches && input.touches.length >= 2) {
+    ctx.save();
+    for (const f of input.touches) {
+      const r = 20 + f.pressure * 8;
+      drawSoftFingertipPad(ctx, f.x, f.y, r, true, accent);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Check if single pointer is roughly near the mat
   if (Math.abs(input.x) > 290 || Math.abs(input.y) > 230) return;
 
   const tool: ToolMode = input.tool;
-  const accent = sim.preset.matTheme.accentColor;
 
   ctx.save();
   if (tool === 'pinch') {

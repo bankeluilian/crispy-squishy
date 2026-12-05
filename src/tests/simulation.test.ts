@@ -243,4 +243,159 @@ describe('SquishySimulation Physical Laws & Fracture Mechanics', () => {
     });
     expect(sim.getStats().crackEvents).toBeGreaterThan(0);
   });
+
+  it('supports true multi-touch two-finger pinch compression and shake impulse on crumbs', () => {
+    const bear = SQUISHY_PRESETS.find((p) => p.id === 'seasalt-wax-bear')!;
+    const sim = new SquishySimulation(bear, 'thin', 'bouncy-jelly');
+
+    for (let f = 0; f < 30; f++) {
+      const sep = 74 - f * 1.1;
+      sim.step(0.016, {
+        active: true,
+        x: 0,
+        y: 0,
+        dx: 0,
+        dy: 0,
+        tool: 'knead',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.4,
+        touches: [
+          { id: 1, x: -sep, y: 0, dx: 2.2, dy: 0, pressure: 0.85, justPressed: f === 0 },
+          { id: 2, x: sep, y: 0, dx: -2.2, dy: 0, pressure: 0.85, justPressed: f === 0 },
+        ],
+      });
+    }
+
+    expect(sim.getStats().crackEvents).toBeGreaterThan(0);
+
+    // Let any detached crumbs settle, then test phone shake impulse
+    for (let f = 0; f < 140; f++) sim.step(0.016, idleInput());
+    if (sim.crumbs.length > 0) {
+      sim.applyShakeImpulse(1.4);
+      sim.step(0.016, idleInput());
+      const airborne = sim.crumbs.filter((c) => !c.settled && c.wz > 0);
+      expect(airborne.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('settles completely still after release with zero autonomous wriggling or ooze pulsing', () => {
+    const lava = SQUISHY_PRESETS.find((p) => p.id === 'matcha-lava-puff')!;
+    const sim = new SquishySimulation(lava, 'thin', 'lava-goo');
+
+    for (let f = 0; f < 45; f++) {
+      sim.step(0.016, {
+        active: true,
+        x: Math.sin(f * 0.25) * 20,
+        y: Math.cos(f * 0.25) * 18,
+        dx: 4,
+        dy: -3,
+        tool: f < 25 ? 'poke' : 'knead',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.7,
+      });
+    }
+    expect(sim.oozeBlobs.length).toBeGreaterThan(0);
+
+    for (let f = 0; f < 480; f++) {
+      sim.step(0.016, idleInput());
+    }
+
+    const snapNodes = sim.nodes.map((n) => ({ x: n.x, y: n.y, z: n.z }));
+    const snapOoze = sim.oozeBlobs.map((b) => ({
+      dx: b.dx,
+      dy: b.dy,
+      r: b.radius,
+      wobbleAmp: b.wobbleAmp,
+    }));
+
+    for (let f = 0; f < 30; f++) {
+      sim.step(0.016, idleInput());
+    }
+
+    let maxDeltaPos = 0;
+    let maxSpeed = 0;
+    for (let i = 0; i < sim.nodes.length; i++) {
+      const n = sim.nodes[i];
+      const prev = snapNodes[i];
+      maxDeltaPos = Math.max(
+        maxDeltaPos,
+        Math.abs(n.x - prev.x),
+        Math.abs(n.y - prev.y),
+        Math.abs(n.z - prev.z)
+      );
+      maxSpeed = Math.max(maxSpeed, Math.abs(n.vx), Math.abs(n.vy), Math.abs(n.vz));
+    }
+    expect(maxDeltaPos).toBeLessThan(1e-4);
+    expect(maxSpeed).toBeLessThan(1e-2);
+    expect(sim.bodyOffsetX).toBe(0);
+    expect(sim.bodyOffsetY).toBe(0);
+
+    for (let i = 0; i < sim.oozeBlobs.length; i++) {
+      const b = sim.oozeBlobs[i];
+      const prev = snapOoze[i];
+      expect(b.wobbleAmp).toBe(0);
+      expect(Math.abs(b.dx - prev.dx)).toBeLessThan(1e-4);
+      expect(Math.abs(b.dy - prev.dy)).toBeLessThan(1e-4);
+      expect(Math.abs(b.radius - prev.r)).toBeLessThan(1e-4);
+    }
+
+    // Slow-foam must recover smoothly & monotonically without oscillating/wriggling
+    const magnum = SQUISHY_PRESETS.find((p) => p.id === 'magnum-almond')!;
+    const slowSim = new SquishySimulation(magnum, 'medium', 'slow-foam');
+    for (let f = 0; f < 16; f++) {
+      slowSim.step(0.016, {
+        active: true,
+        x: 0,
+        y: 0,
+        dx: 0,
+        dy: 0,
+        tool: 'knead',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.4,
+      });
+    }
+    for (let f = 0; f < 6; f++) slowSim.step(0.016, idleInput());
+    let prevZ = slowSim.deformPoint(0, 0).z;
+    for (let f = 0; f < 80; f++) {
+      slowSim.step(0.016, idleInput());
+      const curZ = slowSim.deformPoint(0, 0).z;
+      expect(curZ - prevZ).toBeGreaterThanOrEqual(-5e-4);
+      prevZ = curZ;
+    }
+
+    // Slow-foam ooze must also lock still right after release even while indent slowly recovers
+    const magnumOozeSim = new SquishySimulation(magnum, 'thin', 'slow-foam');
+    for (let f = 0; f < 30; f++) {
+      magnumOozeSim.step(0.016, {
+        active: true,
+        x: 0,
+        y: 0,
+        dx: 4,
+        dy: -3,
+        tool: 'poke',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.9,
+      });
+    }
+    expect(magnumOozeSim.oozeBlobs.length).toBeGreaterThan(0);
+    for (let f = 0; f < 50; f++) magnumOozeSim.step(0.016, idleInput());
+    const slowOozeSnap = magnumOozeSim.oozeBlobs.map((b) => ({
+      dx: b.dx,
+      dy: b.dy,
+      r: b.radius,
+    }));
+    for (let f = 0; f < 30; f++) magnumOozeSim.step(0.016, idleInput());
+    for (let i = 0; i < magnumOozeSim.oozeBlobs.length; i++) {
+      const b = magnumOozeSim.oozeBlobs[i];
+      const prev = slowOozeSnap[i];
+      expect(b.wobbleAmp).toBe(0);
+      expect(b.dx).toBe(prev.dx);
+      expect(b.dy).toBe(prev.dy);
+      expect(Math.abs(b.radius - prev.r)).toBeLessThan(1e-3);
+    }
+  });
 });

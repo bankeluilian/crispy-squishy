@@ -46,6 +46,12 @@ export class SquishyAudioEngine {
       }
       if (this.ctx.state === 'suspended') {
         void this.ctx.resume();
+        // Silent 1-sample unlock impulse required by iOS Safari WebKit
+        const silentBuf = this.ctx.createBuffer(1, 1, 22050);
+        const src = this.ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(this.ctx.destination);
+        src.start(0);
       }
     } catch {
       // Ignore audio failures in unsupported environments
@@ -239,6 +245,68 @@ export class SquishyAudioEngine {
       pEnv.connect(this.masterGain);
       pop.start(now);
       pop.stop(now + 0.042);
+    }
+  }
+
+  playRelease(coreFeel: 'slow-foam' | 'bouncy-jelly' | 'lava-goo', depth = 0.6): void {
+    if (this.muted) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+
+    const now = this.ctx.currentTime;
+    const power = Math.max(0.25, Math.min(1, depth));
+
+    if (coreFeel === 'bouncy-jelly') {
+      // Elastic double-boing rebound inspired by jelly squishies
+      const base = 185;
+      const osc1 = this.ctx.createOscillator();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(base * 0.72, now);
+      osc1.frequency.exponentialRampToValueAtTime(base * 1.48, now + 0.09);
+
+      const g1 = this.ctx.createGain();
+      g1.gain.setValueAtTime(0.0001, now);
+      g1.gain.linearRampToValueAtTime(0.11 * power, now + 0.012);
+      g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+
+      osc1.connect(g1);
+      g1.connect(this.masterGain);
+      osc1.start(now);
+      osc1.stop(now + 0.12);
+
+      const osc2 = this.ctx.createOscillator();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(base * 1.25, now + 0.075);
+      osc2.frequency.exponentialRampToValueAtTime(base * 0.78, now + 0.17);
+
+      const g2 = this.ctx.createGain();
+      g2.gain.setValueAtTime(0.0001, now + 0.075);
+      g2.gain.linearRampToValueAtTime(0.055 * power, now + 0.09);
+      g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+      osc2.connect(g2);
+      g2.connect(this.masterGain);
+      osc2.start(now + 0.075);
+      osc2.stop(now + 0.19);
+    } else if (coreFeel === 'slow-foam') {
+      // Soft rising porous air puff as memory foam slowly rebounds
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 0.8;
+      bp.frequency.setValueAtTime(420, now);
+      bp.frequency.exponentialRampToValueAtTime(980, now + 0.21);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.075 * power, now + 0.045);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(now, Math.random() * 0.4, 0.24);
     }
   }
 

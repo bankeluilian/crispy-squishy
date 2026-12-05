@@ -17,7 +17,7 @@ import {
   mulberry32,
   polygonArea,
 } from './math';
-import { shapeSDF } from './shapes';
+import { shapeDomeHeight, shapeSDF } from './shapes';
 import {
   ShellShard,
   ToppingItem,
@@ -90,6 +90,8 @@ export interface OozeBlob {
   radius: number;
   targetRadius: number;
   wobblePhase: number;
+  /** Transient surface ripple amplitude driven by squeeze/flow; decays to 0 at rest */
+  wobbleAmp: number;
 }
 
 export interface CrackEventInfo {
@@ -98,6 +100,16 @@ export interface CrackEventInfo {
   pitchShift: number;
   shardCount: number;
   detached: boolean;
+}
+
+export interface TouchPoint {
+  id: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  pressure: number; // 0..1
+  justPressed: boolean;
 }
 
 export interface PointerInput {
@@ -110,12 +122,18 @@ export interface PointerInput {
   justPressed: boolean;
   justReleased: boolean;
   forceBoost: number; // extra squeeze e.g. 0..1
+  /** Active multi-touch fingers (2+ fingers squeeze/pinch directly) */
+  touches?: TouchPoint[];
+  /** Device tilt [-1, 1] for subtle gravity & light shift */
+  tiltX?: number;
+  tiltY?: number;
 }
 
 export interface SimulationCallbacks {
   onCrack?: (event: CrackEventInfo) => void;
   onSquishSound?: (speed: number, depth: number, hasOoze: boolean) => void;
   onCrumbLand?: (intensity: number, profile: AudioMaterialProfile) => void;
+  onRelease?: (coreFeel: CoreFeel, depth: number) => void;
 }
 
 export const GRID_SIZE = 17;
@@ -231,6 +249,28 @@ export class SquishySimulation {
     this.dust = [];
   }
 
+  applyShakeImpulse(strength = 1): void {
+    const s = clamp(strength, 0.2, 2);
+    this.bodyVx += (this.rng() - 0.5) * 85 * s;
+    this.bodyVy += (this.rng() - 0.5) * 85 * s;
+    for (const n of this.nodes) {
+      if (!n.insideShape) continue;
+      n.vx += (this.rng() - 0.5) * 24 * s;
+      n.vy += (this.rng() - 0.5) * 24 * s;
+      n.vz += (this.rng() - 0.5) * 4.5 * s;
+    }
+    for (const c of this.crumbs) {
+      if (c.wz <= 2) {
+        c.settled = false;
+        c.vx += (this.rng() - 0.5) * 140 * s;
+        c.vy += (this.rng() - 0.5) * 140 * s;
+        c.vz = 45 + this.rng() * 85 * s;
+        c.vAngle += (this.rng() - 0.5) * 10 * s;
+        c.vTilt += (this.rng() - 0.5) * 9 * s;
+      }
+    }
+  }
+
   private initLattice(): void {
     this.nodes = [];
     for (let j = 0; j < GRID_SIZE; j++) {
@@ -239,9 +279,8 @@ export class SquishySimulation {
         const rx = GRID_MIN + i * GRID_STEP;
         const sdf = shapeSDF(this.preset.shape, rx, ry);
         const inside = sdf < 14;
-        // Plump domed profile inside silhouette, tapering cleanly to edge
-        const restDomeH =
-          sdf < 0 ? Math.sqrt(clamp(-sdf / 40, 0, 1)) * 0.94 : 0;
+        // True continuous 3D multi-lobe dome height profile
+        const restDomeH = shapeDomeHeight(this.preset.shape, rx, ry);
         this.nodes.push({
           rx,
           ry,
@@ -399,21 +438,43 @@ export class SquishySimulation {
       }
       // Subtle whole-body rocking/sliding compliance on the silicone mat
       if (shapeSDF(this.preset.shape, input.x, input.y) < 35) {
-        this.bodyVx += input.dx * 1.45 * dt * 10;
-        this.bodyVy += input.dy * 1.45 * dt * 10;
+        this.bodyVx += input.dx * 11 * dt;
+        this.bodyVy += input.dy * 11 * dt;
       }
     } else {
+      if (input.justReleased && this.holdDuration > 0.05) {
+        this.callbacks.onRelease?.(
+          this.coreFeel,
+          clamp(this.peakForce, 0.35, 1)
+        );
+      }
       this.holdDuration = 0;
     }
 
-    // Spring-back mat adhesion for whole body
-    this.bodyVx += -this.bodyOffsetX * 36 * dt;
-    this.bodyVy += -this.bodyOffsetY * 36 * dt;
-    const matDamp = Math.pow(0.84, dt * 60);
+    // Spring-back mat adhesion + subtle device tilt gravity for whole body
+    const tiltX = clamp(input.tiltX ?? 0, -1, 1);
+    const tiltY = clamp(input.tiltY ?? 0, -1, 1);
+    this.bodyVx += (-this.bodyOffsetX * 140 + tiltX * 110) * dt;
+    this.bodyVy += (-this.bodyOffsetY * 140 + tiltY * 110) * dt;
+    const matDamp = Math.pow(0.66, dt * 60);
     this.bodyVx *= matDamp;
     this.bodyVy *= matDamp;
-    this.bodyOffsetX = clamp(this.bodyOffsetX + this.bodyVx * dt * 12, -9, 9);
-    this.bodyOffsetY = clamp(this.bodyOffsetY + this.bodyVy * dt * 12, -9, 9);
+    this.bodyOffsetX = clamp(this.bodyOffsetX + this.bodyVx * dt, -9, 9);
+    this.bodyOffsetY = clamp(this.bodyOffsetY + this.bodyVy * dt, -9, 9);
+    if (
+      !input.active &&
+      tiltX === 0 &&
+      tiltY === 0 &&
+      Math.abs(this.bodyOffsetX) < 0.01 &&
+      Math.abs(this.bodyOffsetY) < 0.01 &&
+      Math.abs(this.bodyVx) < 0.1 &&
+      Math.abs(this.bodyVy) < 0.1
+    ) {
+      this.bodyOffsetX = 0;
+      this.bodyOffsetY = 0;
+      this.bodyVx = 0;
+      this.bodyVy = 0;
+    }
 
     this.updateNodeShellIntegrity();
 
@@ -433,12 +494,69 @@ export class SquishySimulation {
     const feel = CORE_FEEL_PARAMS[this.coreFeel];
     const thicknessCfg = SHELL_THICKNESS_PARAMS[this.thickness];
     const springK = feel.stiffness;
-    const neighborK = feel.stiffness * 0.78 + 26;
-    const diagK = neighborK * 0.54;
-    const zBaseK = feel.stiffness * 0.88 + 18;
+    const neighborK = feel.stiffness * 0.65 + 140;
+    const diagK = neighborK * 0.52;
+    const zBaseK = feel.stiffness * 0.82 + 120;
+    const dashpotScaleXY = feel.damping < 0.7 ? 0.9 : 0.38;
+    const dashpotScaleZ = feel.damping < 0.7 ? 1.15 : 0.45;
 
     // 1. Apply physical contact forces (modulated by intact rigid shell resistance!)
-    if (input.active) {
+    const multiTouches = input.touches && input.touches.length >= 2 ? input.touches : null;
+    if (multiTouches) {
+      const t0 = multiTouches[0];
+      const t1 = multiTouches[1];
+      const mx = (t0.x + t1.x) * 0.5;
+      const my = (t0.y + t1.y) * 0.5;
+      const ax = t1.x - t0.x;
+      const ay = t1.y - t0.y;
+      const sep = Math.hypot(ax, ay) || 1;
+      const ux = ax / sep;
+      const uy = ay / sep;
+      const closingSpeed = -((t1.dx - t0.dx) * ux + (t1.dy - t0.dy) * uy);
+      const pinchDrive = clamp(0.8 + closingSpeed * 0.14 + input.forceBoost * 0.7, 0.75, 2.2);
+
+      // Each real finger indents, shears, and squeezes toward their midpoint
+      for (let ti = 0; ti < Math.min(multiTouches.length, 4); ti++) {
+        const finger = multiTouches[ti];
+        const radius = 64;
+        const pScale = clamp(0.65 + finger.pressure * 0.75 + input.forceBoost * 0.5, 0.55, 1.85);
+        for (const n of this.nodes) {
+          const dx = n.x - finger.x;
+          const dy = n.y - finger.y;
+          const d = Math.hypot(dx, dy);
+          if (d < radius) {
+            const w = Math.pow(1 - d / radius, 1.25);
+            const crustCompliance =
+              1 / (1 + n.shellIntegrity * (thicknessCfg.crustStiffness * 0.36));
+            n.vz -= w * pScale * 260 * crustCompliance * dt;
+            n.vx += finger.dx * w * 140 * dt;
+            n.vy += finger.dy * w * 140 * dt;
+            if (ti < 2) {
+              // Opposing inward pinch traction toward midpoint between two thumbs
+              n.vx += (mx - finger.x) * w * pinchDrive * 64 * crustCompliance * dt;
+              n.vy += (my - finger.y) * w * pinchDrive * 64 * crustCompliance * dt;
+            }
+            if (n.z < -0.05) {
+              const creep = feel.creepRate * w * (0.35 + 0.65 * (1 - n.shellIntegrity));
+              n.memoryZ = lerp(n.memoryZ, clamp(n.z * 0.9, -0.82, 0.25), creep);
+            }
+          }
+        }
+      }
+      this.peakForce = Math.max(this.peakForce, clamp(pinchDrive * 0.55, 0, 1));
+      const maxTouchSpeed = Math.max(
+        Math.hypot(t0.dx, t0.dy),
+        Math.hypot(t1.dx, t1.dy)
+      );
+      if (isFirstSubstep && maxTouchSpeed > 3.5 && this.squishSoundCooldown <= 0) {
+        this.squishSoundCooldown = 0.095;
+        this.callbacks.onSquishSound?.(
+          clamp(maxTouchSpeed / 22, 0.15, 1),
+          clamp(pinchDrive * 0.5, 0.2, 1),
+          this.preset.core.oozeColor !== null
+        );
+      }
+    } else if (input.active) {
       // Realistic contact force ramps quickly to target pressure; wheel/poke boosts peak force
       const ramp = clamp(0.58 + Math.min(this.holdDuration, 0.45) * 1.45 + input.forceBoost * 0.85, 0.5, 1.9);
       const pointerSpeed = Math.hypot(input.dx, input.dy);
@@ -453,11 +571,11 @@ export class SquishySimulation {
             const w = Math.pow(1 - d / radius, 1.35);
             // Intact shell resists local indentation until fractured (snap-through!)
             const crustCompliance = 1 / (1 + n.shellIntegrity * (thicknessCfg.crustStiffness * 0.42));
-            n.vz -= w * ramp * 42 * crustCompliance * dt;
+            n.vz -= w * ramp * 480 * crustCompliance * dt;
 
             // Lateral shear traction when kneading
-            n.vx += input.dx * w * (10 + 7 * (1 - n.shellIntegrity)) * dt;
-            n.vy += input.dy * w * (10 + 7 * (1 - n.shellIntegrity)) * dt;
+            n.vx += input.dx * w * (105 + 75 * (1 - n.shellIntegrity)) * dt;
+            n.vy += input.dy * w * (105 + 75 * (1 - n.shellIntegrity)) * dt;
 
             // Viscoelastic creep accumulates primarily where shell has yielded or deep core compresses
             if (n.z < -0.05) {
@@ -479,7 +597,7 @@ export class SquishySimulation {
           if (d < radius) {
             const w = Math.pow(1 - d / radius, 1.15);
             const crustCompliance = 1 / (1 + n.shellIntegrity * (thicknessCfg.crustStiffness * 0.3));
-            n.vz -= w * burst * 64 * crustCompliance * dt;
+            n.vz -= w * burst * 760 * crustCompliance * dt;
             n.memoryZ = lerp(n.memoryZ, -0.85, feel.creepRate * w * 1.15);
           }
         }
@@ -501,15 +619,15 @@ export class SquishySimulation {
 
           if (d1 < radius) {
             const w1 = 1 - d1 / radius;
-            n.vx += (input.x - p1x) * w1 * ramp * 9.5 * crustCompliance * dt;
-            n.vy += (input.y - p1y) * w1 * ramp * 9.5 * crustCompliance * dt;
-            n.vz -= w1 * ramp * 5.0 * crustCompliance * dt;
+            n.vx += (input.x - p1x) * w1 * ramp * 110 * crustCompliance * dt;
+            n.vy += (input.y - p1y) * w1 * ramp * 110 * crustCompliance * dt;
+            n.vz -= w1 * ramp * 55 * crustCompliance * dt;
           }
           if (d2 < radius) {
             const w2 = 1 - d2 / radius;
-            n.vx += (input.x - p2x) * w2 * ramp * 9.5 * crustCompliance * dt;
-            n.vy += (input.y - p2y) * w2 * ramp * 9.5 * crustCompliance * dt;
-            n.vz -= w2 * ramp * 5.0 * crustCompliance * dt;
+            n.vx += (input.x - p2x) * w2 * ramp * 110 * crustCompliance * dt;
+            n.vy += (input.y - p2y) * w2 * ramp * 110 * crustCompliance * dt;
+            n.vz -= w2 * ramp * 55 * crustCompliance * dt;
           }
         }
         this.peakForce = Math.max(this.peakForce, clamp(ramp * 0.65, 0, 1));
@@ -521,9 +639,9 @@ export class SquishySimulation {
           const d = Math.hypot(dx, dy);
           if (d < radius) {
             const w = Math.pow(1 - d / radius, 1.1);
-            n.vx += input.dx * w * 30 * dt;
-            n.vy += input.dy * w * 30 * dt;
-            n.vz += w * 14 * dt;
+            n.vx += input.dx * w * 320 * dt;
+            n.vy += input.dy * w * 320 * dt;
+            n.vz += w * 150 * dt;
           }
         }
         this.peakForce = Math.max(this.peakForce, clamp(pointerSpeed * 0.04 + 0.4, 0, 1));
@@ -585,7 +703,7 @@ export class SquishySimulation {
 
         // Coupled vertical bulge when laterally squeezed (A < A0/H)
         const targetH = clamp(QUAD_REST_AREA / safeArea, 0.65, 1.65);
-        const zBulgeForce = (targetH - currentH) * feel.bulkModulus * 0.42 * dt;
+        const zBulgeForce = (targetH - currentH) * feel.bulkModulus * 0.48 * dt;
         a.vz += zBulgeForce;
         b.vz += zBulgeForce;
         c.vz += zBulgeForce;
@@ -593,7 +711,7 @@ export class SquishySimulation {
       }
     }
 
-    // 3. Structural, shear & shell-bending springs
+    // 3. Structural, shear & shell-bending springs with relative-velocity dashpots (prevents mesh rippling)
     const applySpring = (a: LatticeNode, b: LatticeNode, restLen: number, k: number) => {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
@@ -601,19 +719,25 @@ export class SquishySimulation {
       if (d < 1e-4) return;
 
       const intactPair = (a.shellIntegrity + b.shellIntegrity) * 0.5;
-      const effectiveK = k * (1 + intactPair * thicknessCfg.crustStiffness * 0.32);
+      const effectiveK = k * (1 + intactPair * thicknessCfg.crustStiffness * 0.24);
+      const ux = dx / d;
+      const uy = dy / d;
 
-      const f = (d - restLen) * effectiveK;
-      const fx = (dx / d) * f * dt;
-      const fy = (dy / d) * f * dt;
+      const relVn = (b.vx - a.vx) * ux + (b.vy - a.vy) * uy;
+      const dashpotXY = Math.min(Math.sqrt(effectiveK) * dashpotScaleXY * dt, 0.35);
+      const fDt = (d - restLen) * effectiveK * dt + relVn * dashpotXY;
+      const fx = ux * fDt;
+      const fy = uy * fDt;
       a.vx += fx;
       a.vy += fy;
       b.vx -= fx;
       b.vy -= fy;
 
-      // Rigid shell dramatically couples bending Z across neighboring plates
-      const zBendK = (k * 0.22) * (1 + intactPair * thicknessCfg.crustStiffness * 0.95);
-      const fz = (b.z - a.z) * zBendK * dt;
+      // Rigid shell couples bending Z smoothly while dashpot kills checkerboard ripple waves
+      const zBendK = k * 0.16 * (1 + intactPair * thicknessCfg.crustStiffness * 0.42);
+      const relVz = b.vz - a.vz;
+      const dashpotZ = Math.min(Math.sqrt(zBendK) * dashpotScaleZ * dt, 0.35);
+      const fz = (b.z - a.z) * zBendK * dt + relVz * dashpotZ;
       a.vz += fz;
       b.vz -= fz;
     };
@@ -639,12 +763,16 @@ export class SquishySimulation {
     }
 
     // 4. Mat contact anchoring, shell resistance & viscoelastic creep integration
+    const memDecay = Math.exp(-feel.reboundRate * 16 * dt);
+    const damp = Math.pow(feel.damping, dt * 60);
     for (const n of this.nodes) {
-      const decay = 1 - clamp(feel.reboundRate * dt * 16, 0, 0.94);
       if (!input.active) {
-        n.memoryZ *= decay;
-        n.memoryX *= decay;
-        n.memoryY *= decay;
+        n.memoryZ *= memDecay;
+        n.memoryX *= memDecay;
+        n.memoryY *= memDecay;
+        if (Math.abs(n.memoryZ) < 1e-4) n.memoryZ = 0;
+        if (Math.abs(n.memoryX) < 1e-3) n.memoryX = 0;
+        if (Math.abs(n.memoryY) < 1e-3) n.memoryY = 0;
       }
 
       const targetX = n.rx + n.memoryX;
@@ -653,20 +781,39 @@ export class SquishySimulation {
 
       // Exterior buffer nodes have softer anchor so boundary silhouette flows freely with volume expansion
       const anchorScale = n.insideShape ? 1.0 : 0.28;
-      const shellRigidBoost = 1 + n.shellIntegrity * thicknessCfg.crustStiffness * 0.48;
+      const shellRigidBoost = 1 + n.shellIntegrity * thicknessCfg.crustStiffness * 0.28;
 
       n.vx += (targetX - n.x) * springK * anchorScale * dt;
       n.vy += (targetY - n.y) * springK * anchorScale * dt;
       n.vz += (targetZ - n.z) * zBaseK * shellRigidBoost * dt;
 
-      const damp = Math.pow(feel.damping, dt * 60);
       n.vx *= damp;
       n.vy *= damp;
       n.vz *= damp;
 
-      n.x += n.vx * dt * 16;
-      n.y += n.vy * dt * 16;
-      n.z = clamp(n.z + n.vz * dt * 16, -0.95, 0.85);
+      n.x += n.vx * dt;
+      n.y += n.vy * dt;
+      n.z = clamp(n.z + n.vz * dt, -0.95, 0.85);
+
+      if (
+        !input.active &&
+        n.memoryZ === 0 &&
+        n.memoryX === 0 &&
+        n.memoryY === 0 &&
+        Math.abs(n.vx) < 0.08 &&
+        Math.abs(n.vy) < 0.08 &&
+        Math.abs(n.vz) < 0.005 &&
+        Math.abs(n.x - n.rx) < 0.008 &&
+        Math.abs(n.y - n.ry) < 0.008 &&
+        Math.abs(n.z) < 0.0005
+      ) {
+        n.x = n.rx;
+        n.y = n.ry;
+        n.z = 0;
+        n.vx = 0;
+        n.vy = 0;
+        n.vz = 0;
+      }
     }
   }
 
@@ -731,10 +878,30 @@ export class SquishySimulation {
       const bendingCurvature = (maxZ - minZ) * 2.2 + neighborZDiff * 1.45;
       const compressionStrain = Math.max(0, -defCenter.z) * 1.15;
 
-      // 3. Contact tip concentration (only when tool actively loads the plate!)
+      // 3. Contact tip concentration (supports multi-touch fingers or active single tool!)
       let contactPeakStress = 0;
       let impactImpulse = 0;
-      if (input.active) {
+      if (input.touches && input.touches.length >= 2) {
+        let bestProx = 0;
+        let maxPressure = 0.6;
+        let anyJustPressed = false;
+        const reach = 74;
+        for (const f of input.touches) {
+          const d = Math.hypot(defCenter.x - f.x, defCenter.y - f.y);
+          if (d < reach) {
+            const prox = Math.pow(1 - d / reach, 1.3);
+            if (prox > bestProx) {
+              bestProx = prox;
+              maxPressure = clamp(0.65 + f.pressure * 0.8 + input.forceBoost * 0.6, 0.6, 1.9);
+              if (f.justPressed) anyJustPressed = true;
+            }
+          }
+        }
+        if (bestProx > 0) {
+          contactPeakStress = bestProx * maxPressure * 1.15;
+          if (anyJustPressed) impactImpulse = bestProx * 0.65;
+        }
+      } else if (input.active) {
         const distToTool = Math.hypot(defCenter.x - input.x, defCenter.y - input.y);
         const toolReach = input.tool === 'poke' ? 62 : input.tool === 'pinch' ? 88 : 72;
         if (distToTool < toolReach) {
@@ -826,7 +993,7 @@ export class SquishySimulation {
 
           this.spawnCrackDust(deformedPoly, defCenter, 4);
 
-          if (this.preset.core.oozeColor && this.oozeBlobs.length < 22) {
+          if (this.preset.core.oozeColor && this.oozeBlobs.length < 16) {
             this.maybeSpawnOoze(shard.centroid);
           }
         }
@@ -1030,18 +1197,19 @@ export class SquishySimulation {
   private maybeSpawnOoze(anchor: Vec2): void {
     for (const b of this.oozeBlobs) {
       if (Math.hypot(b.anchor.x - anchor.x, b.anchor.y - anchor.y) < 22) {
-        b.targetRadius = clamp(b.targetRadius + 3.5, 6, 26);
+        b.targetRadius = clamp(b.targetRadius + 3.2, 10, 26);
         return;
       }
     }
     const feelMult = CORE_FEEL_PARAMS[this.coreFeel].oozeMultiplier;
     this.oozeBlobs.push({
       anchor: { x: anchor.x, y: anchor.y },
-      dx: (this.rng() - 0.5) * 6,
-      dy: (this.rng() - 0.5) * 6,
-      radius: 2.5,
-      targetRadius: clamp((8 + this.rng() * 9) * feelMult, 6, 22),
+      dx: (this.rng() - 0.5) * 5,
+      dy: (this.rng() - 0.5) * 5,
+      radius: 4.5,
+      targetRadius: clamp((11 + this.rng() * 8) * (0.7 + feelMult * 0.35), 9, 24),
       wobblePhase: this.rng() * Math.PI * 2,
+      wobbleAmp: 0,
     });
   }
 
@@ -1050,7 +1218,18 @@ export class SquishySimulation {
     const matFrictionDecel = 310; // Coulomb kinetic friction (px/s^2) on silicone mat
     const pointerSpeed = Math.hypot(input.dx, input.dy);
 
+    const tiltMag = Math.hypot(input.tiltX ?? 0, input.tiltY ?? 0);
+    const tiltActive = tiltMag > 0.32;
+
     for (const c of this.crumbs) {
+      if (tiltActive && c.settled && c.wz === 0) {
+        c.settled = false;
+      }
+      if (tiltActive && c.wz <= 0) {
+        c.vx += (input.tiltX ?? 0) * (tiltMag - 0.32) * 340 * dt;
+        c.vy += (input.tiltY ?? 0) * (tiltMag - 0.32) * 340 * dt;
+      }
+
       // Interactive finger/cursor contact with resting or low crumbs on the mat!
       if (c.wz < 8 && pointerSpeed > 1.2 && Math.abs(input.x) < 285 && Math.abs(input.y) < 225) {
         const dx = c.wx - input.x;
@@ -1201,38 +1380,62 @@ export class SquishySimulation {
 
   private stepOoze(dt: number, input: PointerInput): void {
     const feelMult = CORE_FEEL_PARAMS[this.coreFeel].oozeMultiplier;
+    const wobbleDecay = Math.pow(0.7, dt * 60);
+    const tiltMag = Math.hypot(input.tiltX ?? 0, input.tiltY ?? 0);
+    const tiltActive = tiltMag > 0.35;
+
     for (const b of this.oozeBlobs) {
-      b.wobblePhase += dt * 4.2;
       const rx = b.anchor.x + b.dx;
       const ry = b.anchor.y + b.dy;
       const def = this.deformPoint(rx, ry);
 
-      // Pressure-driven squeeze: grows only when underlying core is compressed (-z > 0.1)
-      const localPressure = Math.max(0, -def.z - 0.08);
-      const toolBoost =
-        input.active && Math.hypot(def.x - input.x, def.y - input.y) < 78 ? 1.4 : 0.45;
+      // Squeeze growth & viscous creeping ONLY happen while user is actively pressing or tilting strongly
+      // (Prevents slow-foam memory indents from making ooze keep crawling for 5 seconds after release)
+      const nearPointer = input.active && Math.hypot(def.x - input.x, def.y - input.y) < 84;
+      const localPressure = input.active ? Math.max(0, -def.z - 0.08) : 0;
       if (localPressure > 0) {
+        const toolBoost = nearPointer ? 1.35 : 0.4;
         b.targetRadius = clamp(
-          b.targetRadius + localPressure * toolBoost * 12 * feelMult * dt,
-          6,
-          28
+          b.targetRadius + localPressure * toolBoost * 10 * feelMult * dt,
+          9,
+          27
         );
       }
 
-      // Viscous flow down local surface height gradient (-grad z)
-      const eps = 8;
-      const zx1 = this.deformPoint(rx + eps, ry).z;
-      const zx0 = this.deformPoint(rx - eps, ry).z;
-      const zy1 = this.deformPoint(rx, ry + eps).z;
-      const zy0 = this.deformPoint(rx, ry - eps).z;
-      const gradX = (zx1 - zx0) / (2 * eps);
-      const gradY = (zy1 - zy0) / (2 * eps);
-      if (shapeSDF(this.preset.shape, rx - gradX * 40, ry - gradY * 40) < -6) {
-        b.dx = clamp(b.dx - gradX * 26 * feelMult * dt, -26, 26);
-        b.dy = clamp(b.dy - gradY * 26 * feelMult * dt, -26, 26);
+      if (input.active || tiltActive) {
+        const eps = 8;
+        const zx1 = this.deformPoint(rx + eps, ry).z;
+        const zx0 = this.deformPoint(rx - eps, ry).z;
+        const zy1 = this.deformPoint(rx, ry + eps).z;
+        const zy0 = this.deformPoint(rx, ry - eps).z;
+        const gradX = (zx1 - zx0) / (2 * eps) - (tiltActive ? (input.tiltX ?? 0) * 0.25 : 0);
+        const gradY = (zy1 - zy0) / (2 * eps) - (tiltActive ? (input.tiltY ?? 0) * 0.25 : 0);
+        const flowMag = Math.hypot(gradX, gradY);
+        if (
+          flowMag > 0.004 &&
+          shapeSDF(this.preset.shape, rx - gradX * 40, ry - gradY * 40) < -8
+        ) {
+          b.dx = clamp(b.dx - gradX * 20 * feelMult * dt, -22, 22);
+          b.dy = clamp(b.dy - gradY * 20 * feelMult * dt, -22, 22);
+        }
       }
 
-      b.radius = lerp(b.radius, b.targetRadius, clamp(dt * 5.5, 0, 1));
+      b.radius = lerp(b.radius, b.targetRadius, clamp(dt * 8.5, 0, 1));
+      if (Math.abs(b.targetRadius - b.radius) < 0.03) {
+        b.radius = b.targetRadius;
+      }
+
+      if (nearPointer && Math.hypot(input.dx, input.dy) > 3.5) {
+        b.wobbleAmp = clamp(Math.max(b.wobbleAmp, 0.012), 0, 0.015);
+        b.wobblePhase += dt * 4.5;
+      } else {
+        b.wobbleAmp *= wobbleDecay;
+        if (b.wobbleAmp > 0.001) {
+          b.wobblePhase += dt * 4.5;
+        } else {
+          b.wobbleAmp = 0;
+        }
+      }
     }
   }
 
