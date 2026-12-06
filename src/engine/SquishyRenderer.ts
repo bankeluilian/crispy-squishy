@@ -11,13 +11,21 @@ import {
 } from './SquishySimulation';
 import { ShellShard, ToppingItem } from './voronoiShell';
 
-const LIGHTMAP_RES = 112;
+const LIGHTMAP_RES = 160;
 const LIGHTMAP_MIN = -205;
 const LIGHTMAP_SPAN = 410;
 
 const OOZE_RES = 256;
 const OOZE_MIN = -175;
 const OOZE_SPAN = 350;
+
+/**
+ * 2.5D elevated camera projection: pressed-in dents sink downward (+Y) while puffed rims rise (-Y).
+ */
+function project25D(p: { x: number; y: number; z: number }): Vec2 {
+  const zScale = p.z < 0 ? 20 : 11;
+  return { x: p.x, y: p.y - p.z * zScale };
+}
 
 interface LightmapCache {
   canvas: HTMLCanvasElement;
@@ -251,11 +259,8 @@ export function renderSquishyScene(
   ctx.save();
   ctx.translate(sim.bodyOffsetX, sim.bodyOffsetY);
 
-  // 4. Deformed contour of squishy
-  const deformedContour = sim.contour.map((p) => {
-    const d = sim.deformPoint(p.x, p.y);
-    return { x: d.x, y: d.y };
-  });
+  // 4. Deformed contour of squishy (projected in 2.5D depth)
+  const deformedContour = sim.contour.map((p) => project25D(sim.deformPoint(p.x, p.y)));
 
   // Compute average z for shadow expansion
   let avgZ = 0;
@@ -485,9 +490,9 @@ function drawAccessoryUnder(ctx: CanvasRenderingContext2D, sim: SquishySimulatio
 
 function drawAccessoryOver(ctx: CanvasRenderingContext2D, sim: SquishySimulation): void {
   if (sim.preset.shape === 'tanghulu') {
-    const crown = sim.deformPoint(0, -124);
+    const crown = project25D(sim.deformPoint(0, -124));
     ctx.save();
-    ctx.translate(crown.x, crown.y - crown.z * 3);
+    ctx.translate(crown.x, crown.y);
     const leaves = [-0.92, -0.4, 0.25, 0.88];
     for (let i = 0; i < leaves.length; i++) {
       ctx.save();
@@ -517,9 +522,9 @@ function drawAccessoryOver(ctx: CanvasRenderingContext2D, sim: SquishySimulation
 
   if (sim.preset.shape === 'bear') {
     // Cute mini tangerine on bear's head (inspired by crunchy-squishy-world's bear!)
-    const topHead = sim.deformPoint(0, -104);
+    const topHead = project25D(sim.deformPoint(0, -104));
     ctx.save();
-    ctx.translate(topHead.x, topHead.y - topHead.z * 4);
+    ctx.translate(topHead.x, topHead.y);
     // Contact shadow
     ctx.beginPath();
     ctx.ellipse(0, 4, 15, 6, 0, 0, Math.PI * 2);
@@ -628,7 +633,7 @@ function drawMetaballOoze(
   let gMaxPy = -1;
 
   for (const blob of sim.oozeBlobs) {
-    const pos = sim.deformPoint(blob.anchor.x + blob.dx, blob.anchor.y + blob.dy);
+    const pos = project25D(sim.deformPoint(blob.anchor.x + blob.dx, blob.anchor.y + blob.dy));
     const wobble = blob.wobbleAmp > 0 ? 1 + Math.sin(blob.wobblePhase) * blob.wobbleAmp : 1;
     // Broad Wyvill influence radius blends individual droplets into a single unified sauce puddle
     const reach = blob.radius * 2.15 * wobble;
@@ -777,9 +782,10 @@ function drawHeightfieldLightmap(
   // 1. Compute deformed total height & central-difference surface normals
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    heights[i] = n.restDomeH + n.z * 0.95;
-    mapX[i] = (n.x - LIGHTMAP_MIN) * scaleToTex;
-    mapY[i] = (n.y - LIGHTMAP_MIN) * scaleToTex;
+    heights[i] = n.restDomeH + n.z * 1.85;
+    const p25 = project25D(n);
+    mapX[i] = (p25.x - LIGHTMAP_MIN) * scaleToTex;
+    mapY[i] = (p25.y - LIGHTMAP_MIN) * scaleToTex;
   }
 
   for (let j = 0; j < GRID_SIZE; j++) {
@@ -797,8 +803,8 @@ function drawHeightfieldLightmap(
 
       const dx = Math.max(8, nR.x - nL.x);
       const dy = Math.max(8, nD.y - nU.y);
-      const dhdx = ((heights[j * GRID_SIZE + iR] - heights[j * GRID_SIZE + iL]) / dx) * 44;
-      const dhdy = ((heights[jD * GRID_SIZE + i] - heights[jU * GRID_SIZE + i]) / dy) * 44;
+      const dhdx = ((heights[j * GRID_SIZE + iR] - heights[j * GRID_SIZE + iL]) / dx) * 78;
+      const dhdy = ((heights[jD * GRID_SIZE + i] - heights[jU * GRID_SIZE + i]) / dy) * 78;
 
       const rx = -dhdx;
       const ry = -dhdy;
@@ -820,7 +826,7 @@ function drawHeightfieldLightmap(
 
   const [sr, sg, sb] = parseHex(shadeHex(preset.core.secondaryColor, -0.28));
   const specPower = 18;
-  const specBoost = (0.32 + preset.core.translucency * 0.45) * intensity;
+  const specBoost = (0.36 + preset.core.translucency * 0.46) * intensity;
 
   const rasterTri = (i0: number, i1: number, i2: number) => {
     const x0 = mapX[i0];
@@ -857,22 +863,31 @@ function drawHeightfieldLightmap(
         const pnz = iz / ilen;
 
         const ndotl = pnx * Lx + pny * Ly + pnz * Lz;
+        const izVal = nodes[i0].z * w0 + nodes[i1].z * w1 + nodes[i2].z * w2;
+        const pitDepth = izVal < -0.02 ? -izVal - 0.02 : 0;
+        const pitAO = pitDepth > 0 ? clamp(Math.pow(pitDepth, 0.9) * 0.46 * intensity, 0, 0.36) : 0;
+        const slopeShadow = ndotl < 0.74 ? clamp((0.74 - ndotl) * 0.64 * intensity, 0, 0.38) : 0;
+        // Overhanging upper pit lip casts gentle directional crescent inside deep depressions
+        const undercut = pitDepth > 0.04 && ndotl < 0.76 ? clamp((0.76 - ndotl) * pitDepth * 0.85, 0, 0.22) : 0;
+        const shadowA = clamp(Math.max(slopeShadow, pitAO) + undercut, 0, 0.46);
         const pIdx = (py * LIGHTMAP_RES + px) * 4;
 
-        if (ndotl < 0.7) {
-          const shadowA = clamp((0.7 - ndotl) * 0.54 * intensity, 0, 0.44);
+        if (shadowA > 0.015) {
           data[pIdx] = sr;
           data[pIdx + 1] = sg;
           data[pIdx + 2] = sb;
           data[pIdx + 3] = Math.round(shadowA * 255);
         } else {
           const ndoth = Math.max(0, pnx * Hx + pny * Hy + pnz * Hz);
-          if (ndoth > 0.82) {
-            const specA = clamp(Math.pow(ndoth, specPower) * specBoost, 0, 0.55);
+          const rimGlow = izVal > 0.02 ? clamp((izVal - 0.02) * 0.68 * intensity, 0, 0.36) : 0;
+          const specA =
+            ndoth > 0.8 ? clamp(Math.pow(ndoth, specPower) * specBoost, 0, 0.54) : 0;
+          const lightA = clamp(specA + rimGlow, 0, 0.65);
+          if (lightA > 0.01) {
             data[pIdx] = 255;
-            data[pIdx + 1] = 255;
-            data[pIdx + 2] = 255;
-            data[pIdx + 3] = Math.round(specA * 255);
+            data[pIdx + 1] = 252;
+            data[pIdx + 2] = 246;
+            data[pIdx + 3] = Math.round(lightA * 255);
           }
         }
       }
@@ -922,10 +937,13 @@ function drawInnerMotifs(
       { x: 84, y: -52, rx: 18, ry: 21, tilt: 0.25 },
     ];
     for (const pad of pads) {
-      const p = sim.deformPoint(pad.x, pad.y);
+      const pRaw = sim.deformPoint(pad.x, pad.y);
+      const p = project25D(pRaw);
+      const sinkSquash = pRaw.z < -0.05 ? clamp(1 + pRaw.z * 0.14, 0.84, 1) : 1;
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(pad.tilt);
+      ctx.scale(1, sinkSquash);
 
       // Soft contact shadow around raised jelly bean
       ctx.beginPath();
@@ -959,8 +977,8 @@ function drawInnerMotifs(
     }
   } else if (shape === 'bear') {
     // Sculpted adorable cream bear details inspired by bear.webp!
-    const earL = sim.deformPoint(-53, -90);
-    const earR = sim.deformPoint(53, -90);
+    const earL = project25D(sim.deformPoint(-53, -90));
+    const earR = project25D(sim.deformPoint(53, -90));
     for (const ear of [earL, earR]) {
       ctx.beginPath();
       ctx.ellipse(ear.x, ear.y, 15, 14, 0, 0, Math.PI * 2);
@@ -969,7 +987,7 @@ function drawInnerMotifs(
     }
 
     // Cream belly patch
-    const belly = sim.deformPoint(0, 52);
+    const belly = project25D(sim.deformPoint(0, 52));
     const bellyGrad = ctx.createRadialGradient(belly.x - 8, belly.y - 12, 8, belly.x, belly.y, 50);
     bellyGrad.addColorStop(0, '#FFFDF9');
     bellyGrad.addColorStop(1, '#F6EAD8');
@@ -979,8 +997,8 @@ function drawInnerMotifs(
     ctx.fill();
 
     // Rosy cheeks
-    const cheekL = sim.deformPoint(-38, -32);
-    const cheekR = sim.deformPoint(38, -32);
+    const cheekL = project25D(sim.deformPoint(-38, -32));
+    const cheekR = project25D(sim.deformPoint(38, -32));
     for (const ch of [cheekL, cheekR]) {
       ctx.beginPath();
       ctx.ellipse(ch.x, ch.y, 13, 7.5, 0, 0, Math.PI * 2);
@@ -989,7 +1007,7 @@ function drawInnerMotifs(
     }
 
     // Plump cream snout + cocoa nose + cute w smile
-    const snout = sim.deformPoint(0, -30);
+    const snout = project25D(sim.deformPoint(0, -30));
     ctx.beginPath();
     ctx.ellipse(snout.x, snout.y, 24, 17, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#FFF9F0';
@@ -1015,8 +1033,8 @@ function drawInnerMotifs(
     ctx.stroke();
 
     // Shiny eyes with twin catchlights
-    const eyeL = sim.deformPoint(-24, -48);
-    const eyeR = sim.deformPoint(24, -48);
+    const eyeL = project25D(sim.deformPoint(-24, -48));
+    const eyeR = project25D(sim.deformPoint(24, -48));
     for (const eye of [eyeL, eyeR]) {
       ctx.beginPath();
       ctx.ellipse(eye.x, eye.y, 6.2, 7.2, 0, 0, Math.PI * 2);
@@ -1033,8 +1051,8 @@ function drawInnerMotifs(
     }
 
     // Little paw pad dots on feet
-    const footL = sim.deformPoint(-46, 108);
-    const footR = sim.deformPoint(46, 108);
+    const footL = project25D(sim.deformPoint(-46, 108));
+    const footR = project25D(sim.deformPoint(46, 108));
     for (const ft of [footL, footR]) {
       ctx.beginPath();
       ctx.ellipse(ft.x, ft.y + 2, 12, 8, 0, 0, Math.PI * 2);
@@ -1044,7 +1062,7 @@ function drawInnerMotifs(
   } else if (shape === 'tanghulu') {
     // Valley crease shading between the 3 stacked strawberries so each berry reads as a 3D sphere
     for (const creaseY of [-38, 44]) {
-      const cPt = sim.deformPoint(0, creaseY);
+      const cPt = project25D(sim.deformPoint(0, creaseY));
       const creaseGrad = ctx.createRadialGradient(cPt.x, cPt.y, 4, cPt.x, cPt.y, 64);
       creaseGrad.addColorStop(0, 'rgba(90, 4, 18, 0.34)');
       creaseGrad.addColorStop(1, 'rgba(90, 4, 18, 0)');
@@ -1061,7 +1079,7 @@ function drawInnerMotifs(
       for (let t = -90; t <= 90; t += 15) {
         const rx = s * 32 + Math.sin(t * 0.045 + s) * 22;
         const ry = t;
-        const dp = sim.deformPoint(rx, ry);
+        const dp = project25D(sim.deformPoint(rx, ry));
         if (t === -90) ctx.moveTo(dp.x, dp.y);
         else ctx.lineTo(dp.x, dp.y);
       }
@@ -1074,7 +1092,7 @@ function drawInnerMotifs(
 
   // Suspended glitter / seeds / bubbles / vanilla bean specks
   for (const item of sim.innerGlitter) {
-    const dp = sim.deformPoint(item.pos.x, item.pos.y);
+    const dp = project25D(sim.deformPoint(item.pos.x, item.pos.y));
     ctx.save();
     ctx.translate(dp.x, dp.y);
     ctx.rotate(item.angle);
@@ -1154,25 +1172,27 @@ function drawCrispyShell(
   const renderShardGroup = (group: ShellShard[]) => {
     for (const shard of group) {
       const defCenter = sim.deformPoint(shard.centroid.x, shard.centroid.y);
+      const defCenter25 = project25D(defCenter);
       const gapShrink = shard.cracked ? 0.04 + shard.crackAmount * 0.075 : 0;
 
       const pts: Vec2[] = [];
       const vertLifts: number[] = [];
-      let maxVertLift = 0;
+      let maxVertLift = -99;
       for (const v of shard.polygon) {
-        const dv = sim.deformPoint(v.x, v.y);
+        const dv25 = project25D(sim.deformPoint(v.x, v.y));
         let vertLift = 0;
-        let projX = dv.x;
-        let projY = dv.y;
+        let projX = dv25.x;
+        let projY = dv25.y;
         if (shard.cracked) {
-          const relX = dv.x - defCenter.x;
-          const relY = dv.y - defCenter.y;
-          vertLift = Math.max(
-            0.4,
-            shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36
+          const relX = dv25.x - defCenter25.x;
+          const relY = dv25.y - defCenter25.y;
+          vertLift = clamp(
+            shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36,
+            -6.5,
+            11
           );
-          projX = lerp(dv.x, defCenter.x, gapShrink) + shard.tiltX * vertLift * 0.22;
-          projY = lerp(dv.y, defCenter.y, gapShrink) - vertLift * 0.88;
+          projX = lerp(dv25.x, defCenter25.x, gapShrink) + shard.tiltX * vertLift * 0.22;
+          projY = lerp(dv25.y, defCenter25.y, gapShrink) - vertLift * 0.88;
         }
         pts.push({ x: projX, y: projY });
         vertLifts.push(vertLift);
@@ -1180,12 +1200,19 @@ function drawCrispyShell(
       }
       if (pts.length < 3) continue;
 
-      // Per-shard 3D dome & tilt normal lighting
-      const domeNx = -defCenter.x / 175 + (shard.cracked ? shard.tiltX * 1.15 : 0);
-      const domeNy = -defCenter.y / 175 + (shard.cracked ? shard.tiltY * 1.15 : 0);
+      // Per-shard 3D dome, local indentation slope & concave crater shading
+      const zL = sim.deformPoint(shard.centroid.x - 12, shard.centroid.y).z;
+      const zR = sim.deformPoint(shard.centroid.x + 12, shard.centroid.y).z;
+      const zU = sim.deformPoint(shard.centroid.x, shard.centroid.y - 12).z;
+      const zD = sim.deformPoint(shard.centroid.x, shard.centroid.y + 12).z;
+      const dzdx = (zR - zL) * 1.1;
+      const dzdy = (zD - zU) * 1.1;
+
+      const domeNx = -defCenter.x / 175 - dzdx + (shard.cracked ? shard.tiltX * 1.15 : 0);
+      const domeNy = -defCenter.y / 175 - dzdy + (shard.cracked ? shard.tiltY * 1.15 : 0);
       const nLen = Math.hypot(domeNx, domeNy, 1.15) || 1;
       const ndotl = (domeNx * -0.422 + domeNy * -0.523 + 1.15 * 0.74) / nLen;
-      const lightDelta = clamp((ndotl - 0.62) * 0.24, -0.09, 0.11);
+      const lightDelta = clamp((ndotl - 0.62) * 0.28 + defCenter.z * 0.14, -0.14, 0.14);
 
       // 1. Deep crevice cast shadow under levered/lifted cracked plate
       if (shard.cracked && maxVertLift > 0.5) {
@@ -1205,9 +1232,9 @@ function drawCrispyShell(
       if (shard.cracked) {
         ctx.save();
         ctx.beginPath();
-        ctx.moveTo(pts[0].x + 0.8, pts[0].y + bevel + vertLifts[0] * 0.26);
+        ctx.moveTo(pts[0].x + 0.8, pts[0].y + bevel + Math.max(0, vertLifts[0]) * 0.26);
         for (let i = 1; i < pts.length; i++) {
-          ctx.lineTo(pts[i].x + 0.8, pts[i].y + bevel + vertLifts[i] * 0.26);
+          ctx.lineTo(pts[i].x + 0.8, pts[i].y + bevel + Math.max(0, vertLifts[i]) * 0.26);
         }
         ctx.closePath();
         ctx.fillStyle = rgba(shell.edgeColor, Math.min(1, shell.opacity + 0.35));
@@ -1245,6 +1272,13 @@ function drawCrispyShell(
         ctx.restore();
       }
 
+      // Concave pit ambient occlusion on shards resting inside a sunken finger indent
+      if (defCenter.z < -0.03) {
+        const pitAO = clamp((-defCenter.z - 0.03) * 0.44, 0, 0.34) * Math.max(0.45, shell.opacity);
+        ctx.fillStyle = rgba(shadeHex(shell.secondaryColor, -0.3), pitAO);
+        ctx.fill();
+      }
+
       // Pre-crack stress whitening / natural fractured edge bevel (no bright white wireframe on opaque shells!)
       if (!shard.cracked) {
         const stressRatio = shard.stress / (shard.threshold * baseThreshold);
@@ -1269,7 +1303,7 @@ function drawCrispyShell(
       if (shell.glossiness > 0.45) {
         ctx.save();
         ctx.clip();
-        const glossCenter = sim.deformPoint(-54, -64);
+        const glossCenter = project25D(sim.deformPoint(-54, -64));
         ctx.translate(
           glossCenter.x + (shard.cracked ? shard.tiltX * 14 : 0),
           glossCenter.y + centerLiftY + (shard.cracked ? shard.tiltY * 14 : 0)
@@ -1288,20 +1322,21 @@ function drawCrispyShell(
         ctx.restore();
       }
 
-      // 5. Baked toppings anchored to this plate (tracking levered plate lift)
+      // 5. Baked toppings anchored to this plate (tracking 2.5D sink & levered lift)
       for (const t of shard.toppings) {
-        const tp = sim.deformPoint(t.offset.x, t.offset.y);
-        let tx = tp.x;
-        let ty = tp.y;
+        const tp25 = project25D(sim.deformPoint(t.offset.x, t.offset.y));
+        let tx = tp25.x;
+        let ty = tp25.y;
         if (shard.cracked) {
-          const relX = tp.x - defCenter.x;
-          const relY = tp.y - defCenter.y;
-          const tLift = Math.max(
-            0.4,
-            shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36
+          const relX = tp25.x - defCenter25.x;
+          const relY = tp25.y - defCenter25.y;
+          const tLift = clamp(
+            shard.liftZ + shard.tiltX * relX * 0.36 + shard.tiltY * relY * 0.36,
+            -6.5,
+            11
           );
-          tx = lerp(tp.x, defCenter.x, gapShrink) + shard.tiltX * tLift * 0.22;
-          ty = lerp(tp.y, defCenter.y, gapShrink) - tLift * 0.88;
+          tx = lerp(tp25.x, defCenter25.x, gapShrink) + shard.tiltX * tLift * 0.22;
+          ty = lerp(tp25.y, defCenter25.y, gapShrink) - tLift * 0.88;
         }
         drawTopping(ctx, t, tx, ty);
       }
@@ -1341,8 +1376,7 @@ function drawCrispyShell(
       for (const va of shard.polygon) {
         for (const vb of neighbor.polygon) {
           if (Math.hypot(va.x - vb.x, va.y - vb.y) < 1.8) {
-            const d = sim.deformPoint(va.x, va.y);
-            shared.push({ x: d.x, y: d.y });
+            shared.push(project25D(sim.deformPoint(va.x, va.y)));
             break;
           }
         }
@@ -1525,25 +1559,32 @@ function drawSoftFingertipPad(
   accent: string,
   dashed = false
 ): void {
-  // Subtle contact cast shadow when pressing
+  ctx.save();
+  ctx.translate(x, y);
   if (active) {
-    const contact = ctx.createRadialGradient(x, y, 2, x, y, r * 1.15);
-    contact.addColorStop(0, 'rgba(54, 28, 18, 0.16)');
+    ctx.scale(1.08, 0.88);
+  }
+
+  // Subtle contact cast shadow when pressing deeply into squishy
+  if (active) {
+    const contact = ctx.createRadialGradient(0, 2, 2, 0, 2, r * 1.28);
+    contact.addColorStop(0, 'rgba(46, 20, 12, 0.26)');
+    contact.addColorStop(0.55, 'rgba(54, 28, 18, 0.12)');
     contact.addColorStop(1, 'rgba(54, 28, 18, 0)');
     ctx.fillStyle = contact;
     ctx.beginPath();
-    ctx.arc(x, y, r * 1.15, 0, Math.PI * 2);
+    ctx.arc(0, 2, r * 1.28, 0, Math.PI * 2);
     ctx.fill();
   }
 
   // Translucent frosted fingertip lens
-  const padGrad = ctx.createRadialGradient(x - r * 0.22, y - r * 0.22, r * 0.1, x, y, r);
+  const padGrad = ctx.createRadialGradient(-r * 0.22, -r * 0.22, r * 0.1, 0, 0, r);
   padGrad.addColorStop(0, active ? 'rgba(255, 245, 238, 0.34)' : 'rgba(255, 250, 246, 0.16)');
   padGrad.addColorStop(0.75, rgba(accent, active ? 0.12 : 0.05));
   padGrad.addColorStop(1, rgba(accent, 0));
 
   ctx.beginPath();
-  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
   ctx.fillStyle = padGrad;
   ctx.fill();
 
@@ -1552,6 +1593,7 @@ function drawSoftFingertipPad(
   ctx.strokeStyle = rgba(accent, active ? 0.52 : 0.28);
   ctx.stroke();
   ctx.setLineDash([]);
+  ctx.restore();
 }
 
 function drawToolOverlay(
@@ -1590,6 +1632,22 @@ function drawToolOverlay(
     ];
     for (const pt of pts) {
       drawSoftFingertipPad(ctx, pt.x, pt.y, input.active ? 20 : 18, input.active, accent);
+    }
+    if (input.active) {
+      ctx.strokeStyle = rgba(accent, 0.36);
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      for (const dir of [-1, 1]) {
+        const ax = input.x + cosA * dir * (sep - 26);
+        const ay = input.y + sinA * dir * (sep - 26);
+        const perpX = -sinA * 6;
+        const perpY = cosA * 6;
+        ctx.beginPath();
+        ctx.moveTo(ax + cosA * dir * 5 + perpX, ay + sinA * dir * 5 + perpY);
+        ctx.lineTo(ax, ay);
+        ctx.lineTo(ax + cosA * dir * 5 - perpX, ay + sinA * dir * 5 - perpY);
+        ctx.stroke();
+      }
     }
   } else {
     const baseR = tool === 'poke' ? 16 : tool === 'peel' ? 23 : 26;

@@ -87,11 +87,78 @@ export const SquishyStage: React.FC<SquishyStageProps> = ({
     tiltY: 0,
   });
 
-  const activePointersRef = useRef<Map<number, TouchPoint>>(new Map());
+  const activePointersRef = useRef<Map<number, TouchPoint & { pointerType: string }>>(new Map());
   const rightPinchActiveRef = useRef(false);
   const queuedTapRef = useRef(false);
   const touchHoldBoostRef = useRef(false);
   const neutralTiltRef = useRef<{ beta: number; gamma: number } | null>(null);
+
+  // Failsafe: release stuck pointers if mouse is released outside canvas, window blurs, or capture is lost
+  useEffect(() => {
+    const forceReleaseAll = () => {
+      if (activePointersRef.current.size === 0 && !inputRef.current.active) return;
+      activePointersRef.current.clear();
+      inputRef.current.active = false;
+      inputRef.current.justReleased = true;
+      inputRef.current.touches = undefined;
+      rightPinchActiveRef.current = false;
+      touchHoldBoostRef.current = false;
+      queuedTapRef.current = false;
+    };
+
+    const onWindowPointerEnd = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' && e.buttons === 0) {
+        for (const [id, ptr] of activePointersRef.current.entries()) {
+          if (ptr.pointerType !== 'touch') {
+            activePointersRef.current.delete(id);
+          }
+        }
+      } else {
+        activePointersRef.current.delete(e.pointerId);
+      }
+
+      if (activePointersRef.current.size === 0 && inputRef.current.active) {
+        inputRef.current.active = false;
+        inputRef.current.justReleased = true;
+        inputRef.current.touches = undefined;
+        rightPinchActiveRef.current = false;
+        touchHoldBoostRef.current = false;
+      }
+    };
+
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (e.buttons === 0) {
+        for (const [id, ptr] of activePointersRef.current.entries()) {
+          if (ptr.pointerType !== 'touch') {
+            activePointersRef.current.delete(id);
+          }
+        }
+        if (activePointersRef.current.size === 0 && inputRef.current.active) {
+          inputRef.current.active = false;
+          inputRef.current.justReleased = true;
+          inputRef.current.touches = undefined;
+          rightPinchActiveRef.current = false;
+        }
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) forceReleaseAll();
+    };
+
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerEnd);
+    window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('blur', forceReleaseAll);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('blur', forceReleaseAll);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   // Subtle device tilt & shake physics on supported phones/tablets
   useEffect(() => {
@@ -269,6 +336,15 @@ export const SquishyStage: React.FC<SquishyStageProps> = ({
     const isTouch = e.pointerType === 'touch';
     touchHoldBoostRef.current = isTouch;
 
+    // If a stray mouse pointer lingered without buttons pressed, purge it cleanly before adding
+    if (e.pointerType !== 'touch') {
+      for (const [id, ptr] of activePointersRef.current.entries()) {
+        if (ptr.pointerType !== 'touch' && id !== e.pointerId) {
+          activePointersRef.current.delete(id);
+        }
+      }
+    }
+
     activePointersRef.current.set(e.pointerId, {
       id: e.pointerId,
       x: pt.x,
@@ -277,6 +353,7 @@ export const SquishyStage: React.FC<SquishyStageProps> = ({
       dy: 0,
       pressure,
       justPressed: true,
+      pointerType: e.pointerType,
     });
 
     if (activePointersRef.current.size === 1) {
@@ -318,9 +395,16 @@ export const SquishyStage: React.FC<SquishyStageProps> = ({
       inputRef.current.x = pt.x;
       inputRef.current.y = pt.y;
       if (e.pointerType === 'mouse' && e.buttons === 0 && inputRef.current.active) {
-        activePointersRef.current.clear();
-        inputRef.current.active = false;
-        rightPinchActiveRef.current = false;
+        for (const [id, ptr] of activePointersRef.current.entries()) {
+          if (ptr.pointerType !== 'touch') {
+            activePointersRef.current.delete(id);
+          }
+        }
+        if (activePointersRef.current.size === 0) {
+          inputRef.current.active = false;
+          inputRef.current.justReleased = true;
+          rightPinchActiveRef.current = false;
+        }
       }
     }
   };
@@ -334,7 +418,15 @@ export const SquishyStage: React.FC<SquishyStageProps> = ({
       // ignore
     }
 
-    activePointersRef.current.delete(e.pointerId);
+    if (e.pointerType !== 'touch' && e.buttons === 0) {
+      for (const [id, ptr] of activePointersRef.current.entries()) {
+        if (ptr.pointerType !== 'touch') {
+          activePointersRef.current.delete(id);
+        }
+      }
+    } else {
+      activePointersRef.current.delete(e.pointerId);
+    }
 
     if (activePointersRef.current.size === 0) {
       inputRef.current.active = false;
@@ -379,6 +471,7 @@ export const SquishyStage: React.FC<SquishyStageProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
         onPointerLeave={handlePointerLeave}
         onWheel={handleWheel}
         onContextMenu={(e) => e.preventDefault()}

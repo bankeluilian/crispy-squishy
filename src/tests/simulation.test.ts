@@ -398,4 +398,134 @@ describe('SquishySimulation Physical Laws & Fracture Mechanics', () => {
       expect(Math.abs(b.radius - prev.r)).toBeLessThan(1e-3);
     }
   });
+
+  it('sinks deeply with puffy surrounding rim and leaves visible indent memory on slow-foam', () => {
+    const bear = SQUISHY_PRESETS.find((p) => p.id === 'seasalt-wax-bear')!;
+    const sim = new SquishySimulation(bear, 'medium', 'slow-foam');
+
+    for (let f = 0; f < 24; f++) {
+      sim.step(0.016, {
+        active: true,
+        x: 0,
+        y: 12,
+        dx: 0,
+        dy: 0,
+        tool: 'knead',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.2,
+      });
+    }
+
+    const pitCenterZ = sim.deformPoint(0, 12).z;
+    const rimSwellZ = sim.deformPoint(0, 88).z;
+    expect(pitCenterZ).toBeLessThan(-0.35);
+    expect(rimSwellZ).toBeGreaterThan(0.01);
+
+    // After releasing for 30 frames (~0.5s), a clear concave slow-foam finger crater remains
+    for (let f = 0; f < 30; f++) {
+      sim.step(0.016, idleInput());
+    }
+    expect(sim.deformPoint(0, 12).z).toBeLessThan(-0.18);
+  });
+
+  it('visibly deforms outer silhouette: bulges on press, squeezes on pinch, and stretches on grab-drag', () => {
+    const paw = SQUISHY_PRESETS.find((p) => p.id === 'sakura-wax-paw')!;
+
+    // 1. Pressing center bulges perimeter outline outward visibly
+    const pressSim = new SquishySimulation(paw, 'thin', 'bouncy-jelly');
+    const restLeftX = pressSim.deformPoint(-95, 20).x;
+    const restRightX = pressSim.deformPoint(95, 20).x;
+    for (let f = 0; f < 24; f++) {
+      pressSim.step(0.016, {
+        active: true,
+        x: 0,
+        y: 20,
+        dx: 0,
+        dy: 0,
+        tool: 'knead',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.4,
+      });
+    }
+    const bulgedSpan =
+      pressSim.deformPoint(95, 20).x - pressSim.deformPoint(-95, 20).x;
+    expect(bulgedSpan - (restRightX - restLeftX)).toBeGreaterThan(12);
+
+    // 2. Pinching visibly squishes width inward & pops vertical height/Z
+    const pinchSim = new SquishySimulation(paw, 'thin', 'bouncy-jelly');
+    for (let f = 0; f < 28; f++) {
+      pinchSim.step(0.016, {
+        active: true,
+        x: 0,
+        y: 0,
+        dx: 0,
+        dy: 0,
+        tool: 'pinch',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.4,
+      });
+    }
+    const pinchedSpan =
+      pinchSim.deformPoint(90, 0).x - pinchSim.deformPoint(-90, 0).x;
+    expect(180 - pinchedSpan).toBeGreaterThan(22);
+
+    // Releasing pinched paw recovers cleanly back to original rest shape
+    for (let f = 0; f < 75; f++) pinchSim.step(0.016, idleInput());
+    for (const n of pinchSim.nodes) {
+      expect(Math.hypot(n.x - n.rx, n.y - n.ry)).toBeLessThan(0.5);
+      expect(Math.abs(n.z)).toBeLessThan(0.03);
+    }
+
+    // 3. Grab-and-drag stretches a lobe sideways and holds it deformed while pressed, then snaps right back
+    const dragSim = new SquishySimulation(paw, 'thin', 'bouncy-jelly');
+    const startX = -70;
+    for (let f = 0; f < 22; f++) {
+      const targetX = startX - Math.min(48, f * 4);
+      const prevX = f === 0 ? startX : startX - Math.min(48, (f - 1) * 4);
+      dragSim.step(0.016, {
+        active: true,
+        x: targetX,
+        y: -45,
+        dx: targetX - prevX,
+        dy: 0,
+        tool: 'knead',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.2,
+      });
+    }
+    const stretchedX = dragSim.deformPoint(-84, -52).x;
+    expect(-84 - stretchedX).toBeGreaterThan(18);
+
+    // Full elastic recovery after releasing drag
+    for (let f = 0; f < 75; f++) dragSim.step(0.016, idleInput());
+    for (const n of dragSim.nodes) {
+      expect(Math.hypot(n.x - n.rx, n.y - n.ry)).toBeLessThan(0.5);
+    }
+
+    // Slow-foam must also recover outer shape & indent cleanly (not stay permanently stuck deformed!)
+    const bear = SQUISHY_PRESETS.find((p) => p.id === 'seasalt-wax-bear')!;
+    const slowRecoverSim = new SquishySimulation(bear, 'medium', 'slow-foam');
+    for (let f = 0; f < 22; f++) {
+      slowRecoverSim.step(0.016, {
+        active: true,
+        x: -45 - f * 2,
+        y: -60,
+        dx: -2,
+        dy: 0,
+        tool: 'knead',
+        justPressed: f === 0,
+        justReleased: false,
+        forceBoost: 0.3,
+      });
+    }
+    for (let f = 0; f < 210; f++) slowRecoverSim.step(0.016, idleInput());
+    for (const n of slowRecoverSim.nodes) {
+      expect(Math.hypot(n.x - n.rx, n.y - n.ry)).toBeLessThan(0.6);
+      expect(Math.abs(n.z)).toBeLessThan(0.06);
+    }
+  });
 });
